@@ -67,11 +67,16 @@ site on your phone while Ollama runs on the Yoga).
 
 ### The model
 
-**Qwen2.5-7B-Instruct** — `ollama pull qwen2.5:7b`, about **4.7 GB** on disk
-(7 billion parameters, Q4_K_M). Free, Apache 2.0, the best 7B-class free
-model for structured debate: strong instruction following, good at citing
-sources and staying in persona. Alternate: `llama3.1:8b` (about 4.9 GB).
-Faster fallback if 7B is too slow on your hardware: `qwen2.5:3b` (1.9 GB).
+**Qwen2.5-3B-Instruct** — `ollama pull qwen2.5:3b`, about **1.9 GB** on disk.
+The working pick for the MacBook: small enough to actually finish
+downloading on a slow connection (the 4.7 GB 7B kept timing out), and fast
+enough on the 2015 CPU that a debate turn takes ~30 seconds instead of
+1–2 minutes. It still debates well — same Qwen2.5 instruction tuning,
+good at citing sources and staying in persona.
+Upgrade later, on a faster connection: **Qwen2.5-7B-Instruct**
+(`ollama pull qwen2.5:7b`, 4.7 GB) — the best free 7B for structured
+debate. Alternate: `llama3.1:8b` (about 4.9 GB). If even 3B is too slow in
+conversation, drop to `qwen2.5:1.5b` (about 1 GB).
 
 ### Setup — run the model from the Yoga (recommended)
 
@@ -109,8 +114,12 @@ Only if you want the drive to stay on the MacBook:
 echo 'export OLLAMA_MODELS=/Volumes/JosephDrive/models' >> ~/.zshrc
 echo 'export OLLAMA_ORIGINS="*"' >> ~/.zshrc
 source ~/.zshrc
-ollama pull qwen2.5:7b
-ollama serve
+# download the 3B in the background — retry loop, because a slow connection
+# drops the download; Ollama resumes where it stopped, so let it grind:
+nohup bash -c 'for i in $(seq 1 80); do /Applications/Ollama.app/Contents/Resources/ollama pull qwen2.5:3b && break; sleep 5; done' > /tmp/ollama-pull.log 2>&1 &
+# check progress any time with: /Applications/Ollama.app/Contents/Resources/ollama list
+# start the server (leave running while debating):
+/Applications/Ollama.app/Contents/Resources/ollama serve
 ```
 
 ### How the site finds the model
