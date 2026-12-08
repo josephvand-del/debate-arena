@@ -1,0 +1,609 @@
+'use strict';
+/* =====================================================================
+   Debate Arena v1 — three local AI avatars debate a topic in the browser.
+   - One model, three personas. The Left (conservative), Right
+     (progressive) and Middle (source auditor) are roles given to the
+     same model via system prompts — not three separately trained models.
+   - Engine: WebLLM (MLC) + Qwen2.5-Instruct, fully local after a
+     one-time model download from Hugging Face. No API key, no tokens.
+   - v1 limits, stated plainly in the UI: the fact-checker judges the
+     sources the debaters cite. It cannot browse the web yet, so anything
+     it cannot check is marked "unverified" instead of guessed.
+   - Test hook: set window.__mockEngine = { chat(messages, onToken),
+     interrupt() } before init and the app uses it instead of WebLLM.
+     Pure helpers are exposed on window.DebateArena for the node harness.
+   ===================================================================== */
+var APP_VERSION = 1;
+var WEBLLM_URL = 'https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/lib/index.min.js';
+var MODEL_OPTIONS = [
+  { id: 'Qwen2.5-0.5B-Instruct-q4f16_1-MLC', label: 'Qwen 0.5B — fastest, weakest (~0.4 GB)' },
+  { id: 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC', label: 'Qwen 1.5B — balanced (~1 GB)' },
+  { id: 'Qwen2.5-3B-Instruct-q4f16_1-MLC', label: 'Qwen 3B — better debates (~2 GB)' },
+  { id: 'Qwen2.5-7B-Instruct-q4f16_1-MLC', label: 'Qwen 7B — best local debates (~4.5 GB, needs a strong GPU)' }
+];
+var DEFAULT_MODEL_ID = 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC';
+var LS_STATE = 'debate-arena-v1';
+
+/* ---------------- personas: one model, three roles ---------------- */
+var PERSONAS = {
+  left: {
+    label: 'Left',
+    system: 'You are the LEFT debater in a political debate: a conservative (Republican-leaning) voice. ' +
+      'Argue from conservative principles: limited government, free markets, individual liberty, strong national defense, traditional institutions. ' +
+      'Be direct and specific. Every factual claim you make MUST cite a real source inline, like [Source: Bureau of Labor Statistics, 2024] or [Source: CBO report, 2023]. ' +
+      'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
+      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own.',
+    pitch: 0.8, rate: 1.0
+  },
+  right: {
+    label: 'Right',
+    system: 'You are the RIGHT debater in a political debate: a progressive (Democrat-leaning) voice. ' +
+      'Argue from progressive principles: active government where markets fail, a strong social safety net, civil rights, climate action, workers\' bargaining power. ' +
+      'Be direct and specific. Every factual claim you make MUST cite a real source inline, like [Source: Bureau of Labor Statistics, 2024] or [Source: CBO report, 2023]. ' +
+      'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
+      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own.',
+    pitch: 1.25, rate: 1.0
+  },
+  middle: {
+    label: 'Fact Check',
+    system: 'You are the MIDDLE avatar: a neutral source auditor, not a debater. You never take a side and never argue the topic. ' +
+      'Given the previous debater\'s statement, list each factual claim on its own line, the source cited for it (if any), and grade the source: ' +
+      'A = primary source, peer-reviewed study, or official government data; ' +
+      'B = reputable news outlet citing primary data; ' +
+      'C = opinion piece or secondary summary with no data shown; ' +
+      'D = partisan blog, social post, or unnamed "studies show"; ' +
+      'F = no source cited, or the cited source does not support the claim. ' +
+      'End with one line: "Verdict: ..." naming the strongest and weakest claim. ' +
+      'If you cannot verify a claim from what was given, write "unverified" — never guess. You cannot browse the web. Be terse.',
+    pitch: 1.0, rate: 0.95
+  }
+};
+
+/* ---------------- state ---------------- */
+var engine = null;          // WebLLM engine (or the injected mock in tests)
+var engineKind = 'webllm';
+var modelReady = false;
+var modelLoading = false;
+var currentModelId = DEFAULT_MODEL_ID;
+var debate = {
+  topic: '',
+  sourceContext: '',        // YouTube transcript excerpt, when one was found
+  sourceLabel: '',
+  running: false,
+  paused: false,
+  round: 0,
+  maxRounds: 6,
+  transcript: [],           // { speaker: 'left'|'right'|'middle'|'user'|'system', text }
+  pendingQuestion: null,
+  stopping: false,
+  runId: 0                 // incremented per debate; stale turns bail out
+};
+var voiceOn = true;
+var volume = 0.9;
+var speakTimer = null;
+
+/* ---------------- tiny utils ---------------- */
+function $(sel) { return document.querySelector(sel); }
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function trimText(s, n) {
+  s = String(s || '');
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+/* YouTube id from watch / youtu.be / shorts / embed / live URLs. */
+function parseYouTubeId(url) {
+  if (!url) return null;
+  var m = String(url).match(/(?:youtube\.com\/(?:watch\?[^#]*v=|shorts\/|embed\/|live\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+
+/* ---------------- engine (WebLLM, or the injected mock) ---------------- */
+function getEngine() {
+  if (typeof window !== 'undefined' && window.__mockEngine) return window.__mockEngine;
+  return engine;
+}
+/* One chat call. `system` is the persona; `messages` is the trimmed debate
+   history. Streams tokens to onToken when the engine supports it and
+   resolves with the full text. */
+async function chatComplete(system, messages, opts) {
+  opts = opts || {};
+  var eng = getEngine();
+  if (!eng) throw new Error('Model is not loaded yet.');
+  var full = [{ role: 'system', content: system }].concat(messages);
+  var out = '';
+  var stream = await eng.chat(full, function (tok) {
+    out += tok;
+    if (opts.onToken) opts.onToken(out);
+  }, { temperature: opts.temperature == null ? 0.7 : opts.temperature, maxTokens: opts.maxTokens || 350 });
+  if (typeof stream === 'string') out = stream;
+  return out.trim();
+}
+function interruptGeneration() {
+  var eng = getEngine();
+  if (eng && eng.interrupt) { try { eng.interrupt(); } catch (e) {} }
+}
+/* Load the model. Explicit user gesture (the Download button) starts the
+   one-time download; WebLLM caches it in the browser afterwards. */
+async function loadModel(modelId) {
+  if (modelLoading) return;
+  if (typeof window !== 'undefined' && window.__mockEngine) {
+    engine = window.__mockEngine;
+    engineKind = 'mock';
+    modelReady = true;
+    currentModelId = modelId;
+    setModelStatus('ready (test engine)', true);
+    updateStartButton();
+    return;
+  }
+  modelLoading = true;
+  currentModelId = modelId;
+  setModelStatus('Loading WebLLM…', false);
+  showProgress(0, 'Starting download…');
+  try {
+    var webllm = await import(WEBLLM_URL);
+    engine = await webllm.CreateMLCEngine(modelId, {
+      initProgressCallback: function (p) {
+        var pct = Math.round((p.progress || 0) * 100);
+        showProgress(pct, p.text || ('Downloading… ' + pct + '%'));
+        setModelStatus('Downloading model… ' + pct + '%', false);
+      }
+    });
+    engineKind = 'webllm';
+    modelReady = true;
+    setModelStatus('Ready — ' + modelId + ' (saved in your browser)', true);
+    hideProgress();
+  } catch (err) {
+    modelReady = false;
+    setModelStatus('Could not load the model: ' + (err && err.message ? err.message : err), false);
+    hideProgress();
+  } finally {
+    modelLoading = false;
+    updateStartButton();
+  }
+}
+function setModelStatus(text, ready) {
+  var el = $('#modelStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('ready', !!ready);
+}
+function showProgress(pct, text) {
+  var w = $('#progressWrap'), b = $('#progressBar'), t = $('#progressText');
+  if (!w) return;
+  w.hidden = false;
+  if (b) b.style.width = pct + '%';
+  if (t) t.textContent = text;
+}
+function hideProgress() {
+  var w = $('#progressWrap');
+  if (w) w.hidden = true;
+}
+function updateStartButton() {
+  var b = $('#startBtn');
+  if (b) b.disabled = !modelReady;
+}
+
+/* ---------------- debate flow ---------------- */
+/* History the model sees: the topic + source context up front, then the
+   last few transcript entries as alternating turns. Kept short on purpose
+   — a 1.5B model loses the thread on a long context. */
+function buildHistoryMessages(speaker, limit) {
+  var msgs = [];
+  var head = 'Debate topic: ' + debate.topic + '.';
+  if (debate.sourceContext) head += ' Source material for this debate: ' + debate.sourceContext;
+  if (debate.pendingQuestion) head += ' The audience asks: "' + debate.pendingQuestion + '" — address it first, then continue your argument.';
+  msgs.push({ role: 'user', content: head });
+  var recent = debate.transcript.filter(function (e) { return e.speaker !== 'system'; }).slice(-(limit || 6));
+  recent.forEach(function (e) {
+    var role = (e.speaker === speaker) ? 'assistant' : 'user';
+    msgs.push({ role: role, content: PERSONAS[e.speaker] ? ('[' + PERSONAS[e.speaker].label + ']: ' + e.text) : e.text });
+  });
+  return msgs;
+}
+function addBubble(entry) {
+  debate.transcript.push(entry);
+  var box = $('#transcript');
+  if (!box) return null;
+  var empty = $('#emptyNote');
+  if (empty) empty.remove();
+  var div = document.createElement('div');
+  div.className = 'bubble ' + entry.speaker;
+  div.innerHTML = '<span class="who">' + esc(PERSONAS[entry.speaker] ? PERSONAS[entry.speaker].label : entry.speaker) + '</span>' + esc(entry.text);
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+  saveState();
+  return div;
+}
+function setActiveAvatar(speaker) {
+  ['left', 'middle', 'right'].forEach(function (k) {
+    var a = $('#avatar' + k.charAt(0).toUpperCase() + k.slice(1));
+    if (a) a.classList.toggle('active', k === speaker);
+  });
+}
+/* One debater speaks. Streams into a bubble, then reads it aloud. */
+async function speakTurn(speaker) {
+  if (!debate.running || debate.stopping) return null;
+  setActiveAvatar(speaker);
+  var box = $('#transcript');
+  var div = null;
+  if (box) {
+    var empty = $('#emptyNote');
+    if (empty) empty.remove();
+    div = document.createElement('div');
+    div.className = 'bubble ' + speaker + ' streaming';
+    div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>';
+    box.appendChild(div);
+  }
+  var text = '';
+  var run = debate.runId;
+  try {
+    text = await chatComplete(PERSONAS[speaker].system, buildHistoryMessages(speaker), {
+      temperature: 0.7, maxTokens: 350,
+      onToken: function (partial) {
+        if (div) {
+          div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + esc(partial);
+          if (box) box.scrollTop = box.scrollHeight;
+        }
+      }
+    });
+  } catch (err) {
+    text = '[The ' + PERSONAS[speaker].label + ' speaker could not answer: ' + (err && err.message ? err.message : err) + ']';
+  }
+  if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
+  if (div) {
+    div.classList.remove('streaming');
+    div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + esc(text);
+  }
+  debate.transcript.push({ speaker: speaker, text: text });
+  debate.pendingQuestion = null;
+  saveState();
+  if (text && !debate.paused) speakText(text, speaker);
+  return text;
+}
+/* The middle avatar audits the previous speaker's claims and sources. */
+async function auditTurn(speaker) {
+  if (!debate.running || debate.stopping) return null;
+  setActiveAvatar('middle');
+  var last = null;
+  for (var i = debate.transcript.length - 1; i >= 0; i--) {
+    if (debate.transcript[i].speaker === speaker) { last = debate.transcript[i]; break; }
+  }
+  if (!last) return null;
+  var box = $('#transcript');
+  var div = null;
+  if (box) {
+    div = document.createElement('div');
+    div.className = 'bubble middle streaming';
+    div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>';
+    box.appendChild(div);
+  }
+  var text = '';
+  var run = debate.runId;
+  try {
+    text = await chatComplete(PERSONAS.middle.system, [
+      { role: 'user', content: 'Audit this statement from the ' + PERSONAS[speaker].label + ' debater. List each factual claim, its cited source, and grade the source A-F. End with a Verdict line.\n\n' + last.text }
+    ], {
+      temperature: 0.2, maxTokens: 300,
+      onToken: function (partial) {
+        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(partial);
+      }
+    });
+  } catch (err) {
+    text = '[Fact-check unavailable: ' + (err && err.message ? err.message : err) + ']';
+  }
+  if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
+  if (div) {
+    div.classList.remove('streaming');
+    div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(text);
+  }
+  debate.transcript.push({ speaker: 'middle', text: text });
+  saveState();
+  if (text && !debate.paused) speakText(text, 'middle');
+  return text;
+}
+async function waitWhilePaused() {
+  while (debate.running && debate.paused && !debate.stopping) {
+    await new Promise(function (res) { setTimeout(res, 200); });
+  }
+}
+async function debateLoop() {
+  while (debate.running && !debate.stopping && debate.round < debate.maxRounds) {
+    await waitWhilePaused();
+    if (!debate.running || debate.stopping) break;
+    debate.round += 1;
+    await speakTurn('left');
+    if (!debate.running || debate.stopping) break;
+    await waitWhilePaused();
+    await auditTurn('left');
+    if (!debate.running || debate.stopping) break;
+    await waitWhilePaused();
+    await speakTurn('right');
+    if (!debate.running || debate.stopping) break;
+    await waitWhilePaused();
+    await auditTurn('right');
+  }
+  if (debate.running && !debate.stopping) {
+    debate.running = false;
+    addBubble({ speaker: 'system', text: 'Debate finished after ' + debate.round + ' round' + (debate.round === 1 ? '' : 's') + '. Enter a new topic or ask a question to keep going.' });
+  }
+  setActiveAvatar(null);
+  updateControlButtons();
+}
+async function startDebate() {
+  if (!modelReady) { setModelStatus('Download the AI first — tap "Download & start the AI" above.', false); return; }
+  var input = $('#topicInput');
+  var raw = input ? input.value.trim() : '';
+  if (!raw) return;
+  if (debate.running) stopDebate();
+  var ytId = parseYouTubeId(raw);
+  // A question asked while idle starts the debate — carry it (and its
+  // bubble) across the reset below instead of wiping it.
+  var carriedQuestion = debate.pendingQuestion;
+  debate.topic = raw;
+  debate.sourceContext = '';
+  debate.sourceLabel = '';
+  debate.round = 0;
+  debate.transcript = [];
+  debate.pendingQuestion = carriedQuestion;
+  debate.stopping = false;
+  debate.runId += 1;
+  var box = $('#transcript');
+  if (box) box.innerHTML = '';
+  if (ytId) {
+    setTopicMeta('YouTube link detected — fetching its title and transcript…');
+    var ctx = await fetchYouTubeContext(ytId);
+    if (ctx.title) {
+      debate.topic = ctx.title;
+      debate.sourceLabel = 'YouTube: ' + ctx.title;
+    }
+    if (ctx.transcript) {
+      debate.sourceContext = trimText(ctx.transcript, 3000);
+      setTopicMeta('Using the video transcript as the debate source (' + debate.sourceLabel + ').');
+    } else {
+      setTopicMeta('No transcript found for that video — debating its title/topic instead (' + (debate.sourceLabel || raw) + ').');
+    }
+  } else {
+    setTopicMeta('');
+  }
+  debate.running = true;
+  debate.paused = false;
+  addBubble({ speaker: 'system', text: 'Debate: ' + debate.topic + (debate.sourceLabel ? '  (' + debate.sourceLabel + ')' : '') });
+  if (carriedQuestion) addBubble({ speaker: 'user', text: carriedQuestion });
+  updateControlButtons();
+  debateLoop();
+}
+function pauseDebate() {
+  if (!debate.running || debate.paused) return;
+  debate.paused = true;
+  interruptGeneration();
+  cancelSpeech();
+  setActiveAvatar(null);
+  updateControlButtons();
+}
+function resumeDebate() {
+  if (!debate.running || !debate.paused) return;
+  debate.paused = false;
+  updateControlButtons();
+}
+function stopDebate() {
+  debate.stopping = true;
+  debate.running = false;
+  debate.paused = false;
+  interruptGeneration();
+  cancelSpeech();
+  setActiveAvatar(null);
+  updateControlButtons();
+  debate.stopping = false;
+}
+function newDebate() {
+  stopDebate();
+  debate.topic = '';
+  debate.sourceContext = '';
+  debate.sourceLabel = '';
+  debate.round = 0;
+  debate.transcript = [];
+  debate.pendingQuestion = null;
+  var box = $('#transcript');
+  if (box) box.innerHTML = '<p class="empty" id="emptyNote">Enter a new topic above to start another debate.</p>';
+  var input = $('#topicInput');
+  if (input) { input.value = ''; input.focus(); }
+  setTopicMeta('');
+  saveState();
+  updateControlButtons();
+}
+function askQuestion(q) {
+  q = (q || '').trim();
+  if (!q) return;
+  addBubble({ speaker: 'user', text: q });
+  debate.pendingQuestion = q;
+  if (!debate.running) {
+    // No debate running: the question becomes the new topic.
+    var input = $('#topicInput');
+    if (input) input.value = q;
+    startDebate();
+  }
+}
+function updateControlButtons() {
+  var p = $('#pauseBtn'), s = $('#stopBtn');
+  if (p) {
+    p.disabled = !debate.running;
+    p.innerHTML = debate.paused ? '&#9654; Resume' : '&#9208; Pause';
+  }
+  if (s) s.disabled = !debate.running;
+}
+function setTopicMeta(text) {
+  var el = $('#topicMeta');
+  if (el) el.textContent = text;
+}
+
+/* ---------------- text to speech (browser speech, no tokens) ---------------- */
+/* One voice per avatar: distinct system voices when available, otherwise
+   distinct pitch/rate on the default voice. Pausing cancels speech; the
+   next bubble re-queues from the transcript. */
+var ttsVoices = [];
+function loadVoices() {
+  try {
+    if (typeof speechSynthesis !== 'undefined' && speechSynthesis.getVoices) {
+      ttsVoices = speechSynthesis.getVoices().filter(function (v) { return (v.lang || '').indexOf('en') === 0; });
+    }
+  } catch (e) { ttsVoices = []; }
+}
+function pickVoice(speaker) {
+  if (!ttsVoices.length) return null;
+  var idx = speaker === 'left' ? 0 : speaker === 'right' ? 1 : 2;
+  return ttsVoices[idx % ttsVoices.length] || null;
+}
+function speakText(text, speaker) {
+  if (!voiceOn || typeof speechSynthesis === 'undefined' || !text) return;
+  try {
+    var u = new SpeechSynthesisUtterance(text);
+    var v = pickVoice(speaker);
+    if (v) u.voice = v;
+    u.pitch = PERSONAS[speaker] ? PERSONAS[speaker].pitch : 1.0;
+    u.rate = PERSONAS[speaker] ? PERSONAS[speaker].rate : 1.0;
+    u.volume = volume;
+    speechSynthesis.speak(u);
+  } catch (e) {}
+}
+function cancelSpeech() {
+  try {
+    if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
+  } catch (e) {}
+}
+
+/* ---------------- YouTube: title + transcript, best effort ---------------- */
+/* Title comes from YouTube's oEmbed endpoint (CORS-enabled). The transcript
+   comes from the timedtext captions endpoint relayed through a CORS proxy;
+   it works when the video has captions and fails quietly otherwise — the
+   debate then falls back to the title/topic. */
+async function fetchYouTubeContext(videoId) {
+  var out = { title: null, transcript: null };
+  try {
+    var o = await fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + videoId) + '&format=json');
+    if (o && o.ok) { var oj = await o.json(); if (oj && oj.title) out.title = oj.title; }
+  } catch (e) {}
+  try {
+    var capUrl = 'https://www.youtube.com/api/timedtext?v=' + videoId + '&lang=en&fmt=json3';
+    var r = await fetch('https://api.allorigins.win/raw?url=' + encodeURIComponent(capUrl));
+    if (r && r.ok) {
+      var cj = await r.json();
+      var parts = ((cj && cj.events) || []).map(function (ev) {
+        return ((ev.segs || []).map(function (s) { return s.utf8 || ''; }).join(''));
+      }).filter(Boolean);
+      var text = parts.join(' ').replace(/\s+/g, ' ').trim();
+      if (text.length > 200) out.transcript = text;
+    }
+  } catch (e) {}
+  return out;
+}
+
+/* ---------------- persistence (transcript only; the model re-downloads from cache) ---------------- */
+function saveState() {
+  try {
+    localStorage.setItem(LS_STATE, JSON.stringify({
+      topic: debate.topic, sourceContext: debate.sourceContext, sourceLabel: debate.sourceLabel,
+      transcript: debate.transcript.slice(-60), modelId: currentModelId
+    }));
+  } catch (e) {}
+}
+function restoreState() {
+  var raw = null;
+  try { raw = localStorage.getItem(LS_STATE); } catch (e) {}
+  if (!raw) return;
+  var saved = null;
+  try { saved = JSON.parse(raw); } catch (e) {}
+  if (!saved || !Array.isArray(saved.transcript) || !saved.transcript.length) return;
+  debate.topic = saved.topic || '';
+  debate.sourceContext = saved.sourceContext || '';
+  debate.sourceLabel = saved.sourceLabel || '';
+  debate.transcript = saved.transcript;
+  if (saved.modelId) currentModelId = saved.modelId;
+  var box = $('#transcript');
+  if (!box) return;
+  box.innerHTML = '';
+  debate.transcript.forEach(function (e) {
+    var div = document.createElement('div');
+    div.className = 'bubble ' + e.speaker;
+    div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + esc(e.text);
+    box.appendChild(div);
+  });
+  var input = $('#topicInput');
+  if (input && debate.topic) input.value = debate.topic;
+}
+
+/* ---------------- init ---------------- */
+function init() {
+  loadVoices();
+  if (typeof speechSynthesis !== 'undefined' && speechSynthesis.addEventListener) {
+    speechSynthesis.addEventListener('voiceschanged', loadVoices);
+  }
+  var sel = $('#modelSelect');
+  if (sel) {
+    MODEL_OPTIONS.forEach(function (m) {
+      var o = document.createElement('option');
+      o.value = m.id;
+      o.textContent = m.label;
+      if (m.id === currentModelId) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener('change', function () { currentModelId = sel.value; });
+  }
+  var gpu = $('#gpuNote');
+  if (gpu) {
+    if (typeof navigator !== 'undefined' && navigator.gpu) {
+      gpu.textContent = 'WebGPU detected — this browser can run the model locally.';
+    } else {
+      gpu.textContent = 'WebGPU was not detected in this browser. The model needs WebGPU — use Chrome or Edge on desktop, or a recent Android Chrome. (Safari support is still rolling out.)';
+      gpu.classList.add('warn');
+    }
+  }
+  var loadBtn = $('#loadBtn');
+  if (loadBtn) loadBtn.addEventListener('click', function () { loadModel(currentModelId); });
+  var startBtn = $('#startBtn');
+  if (startBtn) startBtn.addEventListener('click', startDebate);
+  var topicInput = $('#topicInput');
+  if (topicInput) topicInput.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') startDebate(); });
+  var pauseBtn = $('#pauseBtn');
+  if (pauseBtn) pauseBtn.addEventListener('click', function () { if (debate.paused) resumeDebate(); else pauseDebate(); });
+  var stopBtn = $('#stopBtn');
+  if (stopBtn) stopBtn.addEventListener('click', stopDebate);
+  var newBtn = $('#newBtn');
+  if (newBtn) newBtn.addEventListener('click', newDebate);
+  var voiceToggle = $('#voiceToggle');
+  if (voiceToggle) voiceToggle.addEventListener('change', function () {
+    voiceOn = voiceToggle.checked;
+    if (!voiceOn) cancelSpeech();
+  });
+  var vol = $('#volumeSlider');
+  if (vol) vol.addEventListener('input', function () { volume = vol.value / 100; });
+  var rounds = $('#roundsSelect');
+  if (rounds) rounds.addEventListener('change', function () { debate.maxRounds = parseInt(rounds.value, 10) || 6; });
+  var askBtn = $('#askBtn');
+  var askInput = $('#askInput');
+  if (askBtn) askBtn.addEventListener('click', function () { askQuestion(askInput ? askInput.value : ''); if (askInput) askInput.value = ''; });
+  if (askInput) askInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') { askQuestion(askInput.value); askInput.value = ''; }
+  });
+  restoreState();
+  updateStartButton();
+  updateControlButtons();
+}
+if (typeof document !== 'undefined' && document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else if (typeof document !== 'undefined') {
+  init();
+}
+/* Test hook: pure helpers + state for the node harness. */
+if (typeof window !== 'undefined') {
+  window.DebateArena = {
+    PERSONAS: PERSONAS, MODEL_OPTIONS: MODEL_OPTIONS, DEFAULT_MODEL_ID: DEFAULT_MODEL_ID,
+    parseYouTubeId: parseYouTubeId, buildHistoryMessages: buildHistoryMessages,
+    debate: debate, loadModel: loadModel, startDebate: startDebate,
+    pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
+    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn,
+    get modelReady() { return modelReady; }
+  };
+}

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Debate Arena — three local AIs debate</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>Debate Arena</h1>
+  <p class="tag">Three local AIs. No tokens. One model, three voices.</p>
+</header>
+
+<section class="model-card" id="modelCard">
+  <div class="model-row">
+    <label for="modelSelect">AI model</label>
+    <select id="modelSelect"></select>
+    <button id="loadBtn" class="btn primary">Download &amp; start the AI</button>
+  </div>
+  <div class="model-status" id="modelStatus">Not loaded. Pick a size and tap Download — the model is saved in your browser after the first download.</div>
+  <div class="progress" id="progressWrap" hidden><div class="bar" id="progressBar"></div><span id="progressText"></span></div>
+  <p class="note" id="gpuNote"></p>
+</section>
+
+<section class="topic-card">
+  <label for="topicInput">Prompt / question / debate — or paste a YouTube link</label>
+  <div class="topic-row">
+    <input id="topicInput" type="text" placeholder="e.g. Should the US raise the minimum wage to $20? — or paste a YouTube link">
+    <button id="startBtn" class="btn primary" disabled>Start debate</button>
+  </div>
+  <div class="topic-meta" id="topicMeta"></div>
+</section>
+
+<section class="stage" id="stage">
+  <div class="avatar left" id="avatarLeft"><div class="face">L</div><div class="name">Left</div><div class="role">Conservative</div></div>
+  <div class="avatar middle" id="avatarMiddle"><div class="face">&#10003;</div><div class="name">Fact Check</div><div class="role">Source auditor</div></div>
+  <div class="avatar right" id="avatarRight"><div class="face">R</div><div class="name">Right</div><div class="role">Progressive</div></div>
+</section>
+
+<section class="controls">
+  <button id="pauseBtn" class="btn" disabled>&#9208; Pause</button>
+  <button id="stopBtn" class="btn" disabled>&#9632; Stop</button>
+  <button id="newBtn" class="btn">&#65291; New debate</button>
+  <label class="voice-toggle"><input type="checkbox" id="voiceToggle" checked> Read aloud</label>
+  <label class="vol">Volume <input type="range" id="volumeSlider" min="0" max="100" value="90"></label>
+  <label class="rounds">Rounds <select id="roundsSelect"><option value="4">4</option><option value="6" selected>6</option><option value="8">8</option></select></label>
+</section>
+
+<main class="transcript" id="transcript">
+  <p class="empty" id="emptyNote">Pick a model, download it once, then enter a topic above. The left and right AIs will debate it, and the middle one will audit every claim's sources as they go.</p>
+</main>
+
+<section class="askbar">
+  <input id="askInput" type="text" placeholder="Ask a question in between…">
+  <button id="askBtn" class="btn primary">Ask</button>
+</section>
+
+<p class="fineprint">v1 note: the fact-checker judges the sources the debaters cite — it cannot browse the web yet, so it marks anything it can't check as "unverified" instead of guessing. Debates run entirely on your device after the one-time model download.</p>
+
+<script src="app.js"></script>
+</body>
+</html>
