@@ -55,11 +55,80 @@ and the YouTube fetches need http(s).)
 3. Settings → Pages → deploy from `main` (root).
 4. Open the Pages URL, pick a model size, tap Download, enter a topic.
 
+## v2 — local server on the drive (Ollama)
+
+A website cannot read a plugged-in USB drive directly — the browser sandbox
+forbids it. So v2 talks to a small local server, Ollama, which serves the
+model from the drive. The site auto-detects it at
+`http://localhost:11434` when the drive is plugged in and Ollama is running;
+the address box in the "Local server (drive)" panel is the manual override
+(use it when Ollama runs on another machine on your network — e.g. open the
+site on your phone while Ollama runs on the Yoga).
+
+### The model
+
+**Qwen2.5-7B-Instruct** — `ollama pull qwen2.5:7b`, about **4.7 GB** on disk
+(7 billion parameters, Q4_K_M). Free, Apache 2.0, the best 7B-class free
+model for structured debate: strong instruction following, good at citing
+sources and staying in persona. Alternate: `llama3.1:8b` (about 4.9 GB).
+Faster fallback if 7B is too slow on your hardware: `qwen2.5:3b` (1.9 GB).
+
+### Setup — run the model from the Yoga (recommended)
+
+The 2015 MacBook cannot run current Ollama (it needs macOS 14; the MacBook
+tops out at 12), and its 2015 CPU would run a 7B at only a few tokens a
+second. The Yoga (Windows 11) is the right host: current Ollama installs
+fine and its newer CPU is several times faster.
+
+On the Yoga, with JosephDrive plugged in (note its drive letter in File
+Explorer — `D:` below is an example):
+
+```bat
+:: 1. Install Ollama from https://ollama.com/download/windows
+:: 2. In a terminal, point Ollama's model folder at the drive (once):
+setx OLLAMA_MODELS "D:\models"
+setx OLLAMA_ORIGINS "*"
+:: 3. Restart the terminal, then download the model onto the drive:
+ollama pull qwen2.5:7b
+:: 4. Start the server (leave this window open while debating):
+ollama serve
+```
+
+Then open the site, pick "Local server (drive)" — it should find the model
+on its own. If Ollama runs on another machine, type that machine's address
+(e.g. `http://192.168.1.42:11434`) in the address box instead of localhost.
+
+### Setup — MacBook (fallback, slow)
+
+An older Ollama release can run on macOS 12, but the 2015 CPU will be slow
+(a debate turn can take a minute or more) and old releases get no updates.
+Only if you want the drive to stay on the MacBook:
+
+```sh
+# plug in JosephDrive first, then in Terminal:
+echo 'export OLLAMA_MODELS=/Volumes/JosephDrive/models' >> ~/.zshrc
+echo 'export OLLAMA_ORIGINS="*"' >> ~/.zshrc
+source ~/.zshrc
+ollama pull qwen2.5:7b
+ollama serve
+```
+
+### How the site finds the model
+
+On load it probes the saved server address (`/api/tags`). If Ollama
+answers and has models, it switches to the local-server engine and picks
+`qwen2.5:7b` when present. If nothing answers, it stays on the browser
+model and shows the setup hint. The address and model choice are saved in
+the browser.
+
 ## Tests
 
 ```sh
-node test-v1.mjs   # must end with ALL PASS
+node test-v2.mjs   # must end with ALL PASS
 ```
+
+The v2 harness adds Ollama checks (auto-detect, `/api/chat` streaming,
+fallback when the server is down) to the v1 checks.
 
 The harness loads `app.js` in a VM with stubbed browser globals and a mock
 engine, then checks YouTube parsing, personas, model load, the full turn

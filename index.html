@@ -23,6 +23,24 @@
   <p class="note" id="gpuNote"></p>
 </section>
 
+<section class="engine-card" id="engineCard">
+  <div class="engine-row">
+    <span class="engine-label">Debate engine</span>
+    <button id="engineBrowserBtn" class="btn engine-btn active">Browser model</button>
+    <button id="engineOllamaBtn" class="btn engine-btn">Local server (drive)</button>
+  </div>
+  <div class="ollama-panel" id="ollamaPanel" hidden>
+    <div class="ollama-row">
+      <label for="ollamaUrl">Model server</label>
+      <input id="ollamaUrl" type="text" value="http://localhost:11434">
+      <button id="ollamaConnectBtn" class="btn">Connect</button>
+      <select id="ollamaModelSelect"></select>
+    </div>
+    <div class="model-status" id="ollamaStatus">Not checked yet.</div>
+    <p class="note">Plug in JosephDrive, then start Ollama with its model folder on the drive (see README for the exact commands). The site finds it on its own when it's running; the address box above is the manual override — use it if Ollama runs on another machine on your network.</p>
+  </div>
+</section>
+
 <section class="topic-card">
   <label for="topicInput">Prompt / question / debate — or paste a YouTube link</label>
   <div class="topic-row">
@@ -56,7 +74,7 @@
   <button id="askBtn" class="btn primary">Ask</button>
 </section>
 
-<p class="fineprint">v1 note: the fact-checker judges the sources the debaters cite — it cannot browse the web yet, so it marks anything it can't check as "unverified" instead of guessing. Debates run entirely on your device after the one-time model download.</p>
+<p class="fineprint">v2 note: pick "Local server (drive)" to debate with the model on JosephDrive — the site finds Ollama on its own when the drive is plugged in and Ollama is running, or type another machine's address above. "Browser model" is the old in-browser mode (one-time download). The fact-checker judges the sources the debaters cite — it cannot browse the web yet, so it marks anything it can't check as "unverified" instead of guessing.</p>
 
 <script src="app.js"></script>
 </body>

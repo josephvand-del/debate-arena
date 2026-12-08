@@ -103,6 +103,7 @@ function parseYouTubeId(url) {
 /* ---------------- engine (WebLLM, or the injected mock) ---------------- */
 function getEngine() {
   if (typeof window !== 'undefined' && window.__mockEngine) return window.__mockEngine;
+  if (activeEngine === 'ollama') return ollamaEngine;
   return engine;
 }
 /* One chat call. `system` is the persona; `messages` is the trimmed debate
@@ -183,7 +184,159 @@ function hideProgress() {
 }
 function updateStartButton() {
   var b = $('#startBtn');
-  if (b) b.disabled = !modelReady;
+  if (b) b.disabled = !engineReady();
+}
+function engineReady() {
+  if (activeEngine === 'ollama') return ollamaModels.length > 0;
+  return modelReady;
+}
+
+/* ---------------- local-server engine (Ollama on the drive) ---------------- */
+/* A website cannot read a plugged-in USB drive directly — the browser
+   sandbox forbids it. The standard setup is a small local server (Ollama)
+   that serves the model from the drive, and the site talks to it over
+   http://localhost:11434. The site auto-detects it when the drive is plugged
+   in and Ollama is running; the address field below is the manual override
+   ("ask for the location"). localhost is a trusted origin, so an https
+   Pages site may fetch it. OLLAMA_ORIGINS=* must be set where Ollama runs,
+   or the browser blocks the calls (CORS). */
+var OLLAMA_DEFAULT_URL = 'http://localhost:11434';
+var LS_OLLAMA_URL = 'debate-arena-ollama-url';
+var LS_OLLAMA_MODEL = 'debate-arena-ollama-model';
+var activeEngine = 'browser'; // 'browser' (WebLLM) | 'ollama' (local server)
+var ollamaUrl = OLLAMA_DEFAULT_URL;
+var ollamaModel = 'qwen2.5:7b';
+var ollamaModels = [];
+var ollamaAbort = null;
+function ollamaBase() { return ollamaUrl.replace(/\/$/, ''); }
+/* GET /api/tags — null when the server is down, unreachable, or blocked. */
+async function probeOllama(url) {
+  var base = (url || ollamaUrl).replace(/\/$/, '');
+  try {
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = null;
+    if (ctrl) timer = setTimeout(function () { ctrl.abort(); }, 4000);
+    var r = await fetch(base + '/api/tags', ctrl ? { signal: ctrl.signal } : undefined);
+    if (timer) clearTimeout(timer);
+    if (!r || !r.ok) return null;
+    var j = await r.json();
+    return (j && j.models ? j.models.map(function (m) { return m.name; }) : []);
+  } catch (e) { return null; }
+}
+var ollamaEngine = {
+  chat: async function (messages, onToken, opts) {
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    ollamaAbort = ctrl;
+    var body = {
+      model: ollamaModel,
+      messages: messages,
+      stream: true,
+      options: {
+        temperature: (opts && opts.temperature != null) ? opts.temperature : 0.7,
+        num_predict: (opts && opts.maxTokens) ? opts.maxTokens : 350
+      }
+    };
+    var r = await fetch(ollamaBase() + '/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    if (!r || !r.ok) throw new Error('Local model server answered ' + (r ? r.status : 'nothing') + '. Is Ollama running and the drive plugged in?');
+    var out = '';
+    var push = function (t) { out += t; if (onToken) onToken(out); };
+    var readLine = function (line) {
+      if (!line || !line.trim()) return;
+      try { var j = JSON.parse(line); if (j.message && j.message.content) push(j.message.content); } catch (e) {}
+    };
+    if (r.body && r.body.getReader) {
+      var reader = r.body.getReader();
+      var dec = new TextDecoder();
+      var buf = '';
+      while (true) {
+        var chunk = await reader.read();
+        if (chunk.done) break;
+        buf += dec.decode(chunk.value, { stream: true });
+        var parts = buf.split('\n');
+        buf = parts.pop();
+        parts.forEach(readLine);
+      }
+      if (buf) readLine(buf);
+    } else if (r.text) {
+      var text = await r.text();
+      text.split('\n').forEach(readLine);
+    }
+    return out.trim();
+  },
+  interrupt: function () {
+    if (ollamaAbort) { try { ollamaAbort.abort(); } catch (e) {} ollamaAbort = null; }
+  }
+};
+function setOllamaStatus(text, ready) {
+  var el = $('#ollamaStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('ready', !!ready);
+}
+function fillOllamaModels(names) {
+  var sel = $('#ollamaModelSelect');
+  if (!sel) return;
+  sel.innerHTML = '';
+  names.forEach(function (n) {
+    var o = document.createElement('option');
+    o.value = n;
+    o.textContent = n;
+    if (n === ollamaModel) o.selected = true;
+    sel.appendChild(o);
+  });
+  if (names.length && names.indexOf(ollamaModel) === -1) ollamaModel = names[0];
+}
+async function connectOllama() {
+  var input = $('#ollamaUrl');
+  if (input && input.value.trim()) ollamaUrl = input.value.trim();
+  setOllamaStatus('Checking ' + ollamaUrl + '…', false);
+  var names = await probeOllama(ollamaUrl);
+  if (names === null) {
+    ollamaModels = [];
+    setOllamaStatus('No model server at ' + ollamaUrl + '. Plug in JosephDrive, start Ollama, and tap Connect again.', false);
+  } else {
+    ollamaModels = names;
+    fillOllamaModels(names);
+    if (names.length) {
+      setOllamaStatus('Connected — ' + names.length + ' model' + (names.length === 1 ? '' : 's') + ' on this server. Debating with ' + ollamaModel + '.', true);
+      setEngine('ollama');
+    } else {
+      setOllamaStatus('Server is up but has no models. Pull one first: ollama pull qwen2.5:7b', false);
+    }
+  }
+  try { localStorage.setItem(LS_OLLAMA_URL, ollamaUrl); localStorage.setItem(LS_OLLAMA_MODEL, ollamaModel); } catch (e) {}
+  updateStartButton();
+  return ollamaModels;
+}
+function setEngine(kind) {
+  activeEngine = (kind === 'ollama') ? 'ollama' : 'browser';
+  var bb = $('#engineBrowserBtn'), ob = $('#engineOllamaBtn');
+  if (bb) bb.classList.toggle('active', activeEngine === 'browser');
+  if (ob) ob.classList.toggle('active', activeEngine === 'ollama');
+  var panel = $('#ollamaPanel');
+  if (panel) panel.hidden = activeEngine !== 'ollama';
+  updateStartButton();
+}
+async function autoDetectOllama() {
+  var names = await probeOllama(ollamaUrl);
+  if (names === null) {
+    setOllamaStatus('No local model server found. Plug in JosephDrive, start Ollama, then tap Connect — or keep using the browser model.', false);
+    return;
+  }
+  ollamaModels = names;
+  fillOllamaModels(names);
+  if (names.length) {
+    setOllamaStatus('Found your local server — ' + names.length + ' model' + (names.length === 1 ? '' : 's') + ', debating with ' + ollamaModel + '.', true);
+    setEngine('ollama');
+  } else {
+    setOllamaStatus('Server is up but has no models yet. Pull one: ollama pull qwen2.5:7b', false);
+  }
+  updateStartButton();
 }
 
 /* ---------------- debate flow ---------------- */
@@ -333,7 +486,11 @@ async function debateLoop() {
   updateControlButtons();
 }
 async function startDebate() {
-  if (!modelReady) { setModelStatus('Download the AI first — tap "Download & start the AI" above.', false); return; }
+  if (!engineReady()) {
+    if (activeEngine === 'ollama') setOllamaStatus('No local model ready — tap Connect after starting Ollama with the drive plugged in.', false);
+    else setModelStatus('Download the AI first — tap "Download & start the AI" above.', false);
+    return;
+  }
   var input = $('#topicInput');
   var raw = input ? input.value.trim() : '';
   if (!raw) return;
@@ -587,9 +744,30 @@ function init() {
   if (askInput) askInput.addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') { askQuestion(askInput.value); askInput.value = ''; }
   });
+  try {
+    var savedUrl = localStorage.getItem(LS_OLLAMA_URL);
+    var savedModel = localStorage.getItem(LS_OLLAMA_MODEL);
+    if (savedUrl) ollamaUrl = savedUrl;
+    if (savedModel) ollamaModel = savedModel;
+  } catch (e) {}
+  var urlInput = $('#ollamaUrl');
+  if (urlInput) urlInput.value = ollamaUrl;
+  var engineBrowserBtn = $('#engineBrowserBtn');
+  if (engineBrowserBtn) engineBrowserBtn.addEventListener('click', function () { setEngine('browser'); });
+  var engineOllamaBtn = $('#engineOllamaBtn');
+  if (engineOllamaBtn) engineOllamaBtn.addEventListener('click', function () { setEngine('ollama'); });
+  var ollamaConnectBtn = $('#ollamaConnectBtn');
+  if (ollamaConnectBtn) ollamaConnectBtn.addEventListener('click', connectOllama);
+  var ollamaModelSelect = $('#ollamaModelSelect');
+  if (ollamaModelSelect) ollamaModelSelect.addEventListener('change', function () {
+    ollamaModel = ollamaModelSelect.value;
+    try { localStorage.setItem(LS_OLLAMA_MODEL, ollamaModel); } catch (e) {}
+    setOllamaStatus('Debating with ' + ollamaModel + '.', true);
+  });
   restoreState();
   updateStartButton();
   updateControlButtons();
+  autoDetectOllama();
 }
 if (typeof document !== 'undefined' && document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', init);
@@ -604,6 +782,11 @@ if (typeof window !== 'undefined') {
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
     askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn,
-    get modelReady() { return modelReady; }
+    setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama,
+    autoDetectOllama: autoDetectOllama, engineReady: engineReady,
+    get modelReady() { return modelReady; },
+    get activeEngine() { return activeEngine; },
+    get ollamaModels() { return ollamaModels; },
+    get ollamaModel() { return ollamaModel; }
   };
 }

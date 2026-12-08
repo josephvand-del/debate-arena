@@ -138,6 +138,22 @@ select { flex: 0 1 auto; max-width: 100%; }
   padding: 8px 0;
 }
 .fineprint { color: var(--muted); font-size: 12px; line-height: 1.5; margin-top: 14px; }
+
+/* engine picker: browser model vs local Ollama server */
+.engine-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+}
+.engine-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.engine-label { font-weight: 600; font-size: 14px; }
+.engine-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ollama-panel { margin-top: 12px; }
+.ollama-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ollama-row label { font-weight: 600; font-size: 14px; }
+.ollama-row input[type="text"] { flex: 1; min-width: 200px; }
+.ollama-row select { flex: 0 1 auto; }
 @media (max-width: 560px) {
   .bubble { max-width: 94%; }
   .avatar .face { width: 44px; height: 44px; font-size: 20px; }
