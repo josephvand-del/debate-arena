@@ -682,6 +682,13 @@ async function waitWhilePaused() {
     await new Promise(function (res) { setTimeout(res, 200); });
   }
 }
+function lastTurnRejected(side) {
+  for (var i = debate.transcript.length - 1; i >= 0; i--) {
+    var m = debate.transcript[i];
+    if (m.speaker === side) return m.text.indexOf('[Turn rejected') === 0;
+  }
+  return false;
+}
 async function debateLoop() {
   while (debate.running && !debate.stopping && debate.round < debate.maxRounds) {
     await waitWhilePaused();
@@ -690,7 +697,7 @@ async function debateLoop() {
     await speakTurn('left');
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
-    await auditTurn('left');
+    if (!lastTurnRejected('left')) await auditTurn('left');
     if (!debate.running || debate.stopping) break;
     await waitForNext();           // Right waits for the arrow
     await waitWhilePaused();
@@ -698,7 +705,7 @@ async function debateLoop() {
     await speakTurn('right');
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
-    await auditTurn('right');
+    if (!lastTurnRejected('right')) await auditTurn('right');
     if (debate.round < debate.maxRounds) await waitForNext();  // next round waits too
   }
   if (debate.running && !debate.stopping) {
