@@ -524,10 +524,10 @@ async function speakTurn(speaker) {
     var hist = buildHistoryMessages(speaker);
     var evidence = await fetchEvidence(speaker);
     if (evidence) hist.push({ role: 'user', content: evidence });
-    hist.push({ role: 'user', content: 'Make exactly ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn — no more. Number each point like "Point 1:" at the start of its paragraph. One source per point, cited as [Source: name, year].' });
-    if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt was too vague or repeated an earlier point. Say something NEW and specific: one hard number or named study with [Source: ...], directly answering the other side.' });
+    hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden.' });
+    if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt broke the rules: too many points, or a citation without a real link from the VERIFIED SOURCES list. Redo it: exactly ' + debate.pointsPerTurn + ' point(s), each cited [Source: TITLE](URL) copied from that list.' });
     text = await chatComplete(PERSONAS[speaker].system, hist, {
-      temperature: 0.7, maxTokens: 800,
+      temperature: 0.7, maxTokens: 250 + debate.pointsPerTurn * 200,
       onToken: function (partial) {
         if (div) {
           div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(partial);
@@ -539,7 +539,9 @@ async function speakTurn(speaker) {
     text = '[The ' + PERSONAS[speaker].label + ' speaker could not answer: ' + (err && err.message ? err.message : err) + ']';
     break;
   }
-  if (text && text.length >= 140 && text.indexOf('[Source') !== -1) break;
+  var pointCount = (text.match(/Point \d+:/g) || []).length;
+  var hasRealLink = /\[Source:[^\]]+\]\(https?:\/\//.test(text);
+  if (text && text.length >= 100 && pointCount <= debate.pointsPerTurn && hasRealLink) break;
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
   if (div) {
