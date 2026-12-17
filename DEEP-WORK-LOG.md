@@ -58,3 +58,21 @@ Prepared locally. NOT pushed/deployed. Joseph approves push + one relay redeploy
 ## Files changed (local only)
 app.js, index.html, styles.css, README.md, test-v5.mjs, test-deep.mjs (new),
 supabase/functions/debate/index.ts (ONE batched redeploy file).
+
+# Round 2 (Dec 17, 2026) — after live abortion debate rated 6/10
+## Fixes
+1. Auditor truncation: relay + local budget 900/800 -> 1600 tokens; max 3 claims.
+2. Auditor format drift: STRICT OUTPUT FORMAT in relay prompt (no preamble/Context/Nuance) + client cleanAudit() strips preamble/essay sections, keeps Sources checked.
+3. Opening strawman: OPENING TURN instruction + validation rejects "They say/claim" in first 400 chars of an opening turn, forcing retry.
+4. Evidence-side misalignment: side-aware evidence query (progressive/conservative supporting evidence) + STANCE CHECK rule (skip source proving opponent, never cite against yourself).
+5. Rejected turn: root bug — partial text rendered into bubble BEFORE rejection decision, so display != transcript. Reordered. Retry path now refetches evidence once with variant side query before final attempt.
+6. Citations: verified [Source: TITLE](URL) renders clickable anchor (paste strips href). REMOVED DuckDuckGo search-link fallback for unlinked citations (fake link, violated real-links rule) — now plain text.
+7. Saved debates "none yet" on error: loadChatList now refreshes token on 401, shows load-error instead of false empty.
+8. Continue reopened chat: maxRounds = current round + selected rounds (was dead if round >= maxRounds).
+9. New debate chatId reset (was overwriting previous saved chat on next save); openChat clears stale source context; sign-out clears sidebar; rounds selector persisted; empty topic gives feedback.
+## Tests
+- node --check OK; test-v5 ALL PASS; test-deep ALL PASS (21 checks, +11 round-2 cases).
+## Remaining weaknesses
+- Stance alignment is query+prompt level, not a verified stance classifier.
+- Auditor still snippet-level; format lock is prompt + client trim, not schema-enforced.
+- Live behavior unverified until Joseph redeploys relay + runs a debate.

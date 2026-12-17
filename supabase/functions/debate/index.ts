@@ -194,6 +194,7 @@ const AUDITOR =
   "Ignore search results that are ads, stock tips, social posts, or off-topic; name them as junk evidence if they are all you got. " +
   "Never fill gaps from your own knowledge. End with one line: \"Verdict: ...\" naming the strongest and weakest claim. " +
   "Audit ONLY claims actually stated in the statement — never split one sentence into extra claims about implications, costs, or principles. " +
+  "STRICT OUTPUT FORMAT — no introduction, no preamble, no Context/Nuance/Summary section, no essay. Start directly with \"Claim:\". Audit at most 3 claims. " +
   "Format per claim, exactly: \"Claim: <short quote>\nVerdict: Supported/Contradicted/Unverified — <one plain sentence why, citing [n]>\nSource grade: X — <one short reason>\" Blank line between claims. Be terse and clear.";
 
 Deno.serve(async (req: Request) => {
@@ -271,7 +272,7 @@ Deno.serve(async (req: Request) => {
         content: `Audit this statement from the ${String(body.speaker || "debater")} debater on the topic "${topic}".\n\nSTATEMENT:\n${statement}\n\nWEB SEARCH RESULTS:\n${evidence}`,
       },
     ];
-    const resp = (await geminiStream(auditMessages, 0.2, 900)) || await groqStream(key, auditMessages, 0.2, 900);
+    const resp = (await geminiStream(auditMessages, 0.2, 1600)) || await groqStream(key, auditMessages, 0.2, 1600);
     if (!links || !resp.body || !(resp.headers.get("content-type") || "").includes("text/event-stream")) return resp;
     const enc = new TextEncoder();
     const tail = enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: links } }] })}\n\n`);

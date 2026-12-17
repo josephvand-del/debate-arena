@@ -116,15 +116,24 @@ function richText(s) {
   });
   out = out.replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
   out = out.replace(/\u0001(\d+)\u0002/g, function (m, i) { return links[Number(i)]; });
-  out = out.replace(/\[Source: ([^\]]+)\]/g, function (m, name) {
-    return '[<a href="https://duckduckgo.com/?q=' + encodeURIComponent(name) + '" target="_blank" rel="noopener">Source: ' + name + '</a>]';
-  });
   return out;
 }
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
+}
+/* Auditor format lock: strip preamble/essay sections, keep Claim blocks. */
+function cleanAudit(text) {
+  var t = String(text || '');
+  var sources = '';
+  var si = t.indexOf('\nSources checked:');
+  if (si !== -1) { sources = t.slice(si); t = t.slice(0, si); }
+  var ci = t.search(/Claim:/);
+  if (ci > 0) t = t.slice(ci);
+  t = t.split(/\n\s*(Context and Nuance|Context|Nuance|Summary|Overall)[:\n]/i)[0];
+  t = t.replace(/^\*\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1');
+  return (t.trim() + sources).trim();
 }
 function trimText(s, n) {
   s = String(s || '');
@@ -488,7 +497,7 @@ function evidenceScore(h) {
   if (/facebook|instagram|twitter|x\.com|reddit|medium|substack|opinion/.test(u + t)) score -= 5;
   return score;
 }
-async function fetchEvidence(speaker) {
+async function fetchEvidence(speaker, variant) {
   if (typeof fetch === 'undefined') return '';
   var lastOther = '';
   for (var i = debate.transcript.length - 1; i >= 0; i--) {
@@ -496,7 +505,10 @@ async function fetchEvidence(speaker) {
     if (e.speaker !== speaker && e.speaker !== 'middle' && e.speaker !== 'system') { lastOther = e.text; break; }
   }
   var cleanTopic = debate.topic.replace(/\b(good thing|bad thing|good or bad|should we|is it|was it|are they)\b/gi, ' ').replace(/\s+/g, ' ').trim();
-  var q = (cleanTopic + ' research data evidence ' + lastOther.replace(/\[Source:[^\]]*\]/g, '').slice(0, 80)).replace(/\s+/g, ' ').slice(0, 180);
+  var sideTerms = speaker === 'left' ? 'progressive policy supporting evidence' : 'conservative policy supporting evidence';
+  var q = variant
+    ? (cleanTopic + ' ' + sideTerms + ' study findings').replace(/\s+/g, ' ').slice(0, 180)
+    : (cleanTopic + ' research data evidence ' + sideTerms + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '').slice(0, 60)).replace(/\s+/g, ' ').slice(0, 180);
   var usedUrls = [];
   debate.transcript.forEach(function (e) {
     String(e.text).replace(/\((https?:\/\/[^)\s]+)\)/g, function (m, u) { usedUrls.push(u); return m; });
@@ -556,7 +568,7 @@ async function fetchEvidence(speaker) {
   hits.sort(function (a, b) { return evidenceScore(b) - evidenceScore(a); });
   hits = hits.slice(0, 6);
   if (!hits.length) return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.';
-  return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number.\n' +
+  return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number. STANCE CHECK: only use a source whose snippet conclusion supports YOUR side; if a snippet proves the other side, skip it silently — never cite evidence against yourself. If none support you, argue principle without statistics.\n' +
     hits.map(function (h, i) { return '[' + (i + 1) + '] ' + h.title + ' — ' + h.url + '\n' + h.snippet; }).join('\n');
 }
 async function speakTurn(speaker) {
@@ -576,10 +588,14 @@ async function speakTurn(speaker) {
   var run = debate.runId;
   var evidence = await fetchEvidence(speaker);
   var noEvidence = !evidence || evidence.indexOf('none found') !== -1;
+  var opponent = speaker === 'left' ? 'right' : 'left';
+  var isOpening = !debate.transcript.some(function (e) { return e.speaker === opponent; });
+  var bestText = '';
   for (var attempt = 0; attempt < 3; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
     if (evidence) hist.push({ role: 'user', content: evidence });
+    if (isOpening) hist.push({ role: 'user', content: 'OPENING TURN: your opponent has NOT spoken yet. This is your opening case. NEVER write "They say", "They claim", or rebut a claim nobody made. Paragraph 1 states YOUR position and why it matters; paragraph 2 the evidence; paragraph 3 your policy by name.' });
     hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden.' });
     if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt broke the rules: too short, too many points, or a citation without a real link from the VERIFIED SOURCES list. Redo it fuller: exactly ' + debate.pointsPerTurn + ' point(s), three short paragraphs each (their claim, the evidence, your policy), each cited [Source: TITLE](URL) copied from that list.' });
     text = await chatComplete(PERSONAS[speaker].system, hist, {
@@ -595,23 +611,29 @@ async function speakTurn(speaker) {
     text = '[The ' + PERSONAS[speaker].label + ' speaker could not answer: ' + (err && err.message ? err.message : err) + ']';
     break;
   }
+  if (text && text.length > bestText.length && !/^\[/.test(text)) bestText = text;
   var pointCount = (text.match(/Point \d+:/g) || []).length;
+  var openingStrawman = isOpening && /\bThey (say|claim|argue)\b/.test(text.slice(0, 400));
   var citedUrls = [];
   text.replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { citedUrls.push(u); return m; });
   var hasRealLink = activeEngine !== 'cloud' || (citedUrls.length > 0 && citedUrls.every(function (u) { return evidence && evidence.indexOf(u) !== -1; }));
-  if (text && text.length >= 350 && pointCount === debate.pointsPerTurn && (hasRealLink || noEvidence)) break;
+  if (text && text.length >= 350 && pointCount === debate.pointsPerTurn && (hasRealLink || noEvidence) && !openingStrawman) break;
+  if (attempt === 1 && activeEngine === 'cloud') {
+    var ev2 = await fetchEvidence(speaker, true);
+    if (ev2 && ev2.indexOf('none found') === -1) { evidence = ev2; noEvidence = false; }
+  }
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
-  if (div) {
-    div.classList.remove('streaming');
-    div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(text);
-  }
   var finalUrls = [];
   String(text).replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { finalUrls.push(u); return m; });
   if (activeEngine === 'cloud' && !noEvidence && (!finalUrls.length || finalUrls.some(function (u) { return !evidence || evidence.indexOf(u) === -1; }))) {
     text = '[Turn rejected — no verified source found for this point. Tap Next to continue.]';
   }
   if (!text) text = '[No answer came back — tap Next to continue.]';
+  if (div) {
+    div.classList.remove('streaming');
+    div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(text);
+  }
   debate.transcript.push({ speaker: speaker, text: text });
   debate.pendingQuestion = null;
   saveState();
@@ -646,7 +668,7 @@ async function auditTurn(speaker) {
     text = await chatComplete(PERSONAS.middle.system, [
       { role: 'user', content: 'Audit this statement from the ' + PERSONAS[speaker].label + ' debater. List each factual claim, its cited source, and grade the source A-F. End with a Verdict line.\n\n' + last.text }
     ], {
-      temperature: 0.2, maxTokens: 800,
+      temperature: 0.2, maxTokens: 1600,
       onToken: function (partial) {
         if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(partial);
       }
@@ -656,6 +678,7 @@ async function auditTurn(speaker) {
     text = '[Fact-check unavailable: ' + (err && err.message ? err.message : err) + ']';
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
+  text = cleanAudit(text);
   if (div) {
     div.classList.remove('streaming');
     div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(text);
@@ -723,7 +746,7 @@ async function startDebate() {
   }
   var input = $('#topicInput');
   var raw = input ? input.value.trim() : '';
-  if (!raw) return;
+  if (!raw) { setTopicMeta('Type a topic or question first.'); if (input) input.focus(); return; }
   if (debate.running) stopDebate();
   var ytId = parseYouTubeId(raw);
   // A question asked while idle starts the debate — carry it (and its
@@ -794,6 +817,7 @@ function newDebate() {
   debate.sourceLabel = '';
   debate.round = 0;
   debate.transcript = [];
+  debate.chatId = null;
   debate.pendingQuestion = null;
   var box = $('#transcript');
   if (box) box.innerHTML = '<p class="empty" id="emptyNote">Enter a new topic above to start another debate.</p>';
@@ -807,6 +831,9 @@ function continueDebate() {
   if (debate.running || !debate.topic) return;
   debate.running = true; debate.stopping = false; debate.paused = false;
   debate.round = Math.floor(debate.transcript.filter(function (e) { return e.speaker === 'left'; }).length);
+  var sel = $('#roundsSelect');
+  var extra = sel ? (parseInt(sel.value, 10) || 5) : 5;
+  debate.maxRounds = debate.round + extra;
   updateControlButtons();
   debateLoop();
 }
@@ -993,7 +1020,8 @@ function init() {
   var vol = $('#volumeSlider');
   if (vol) vol.addEventListener('input', function () { volume = vol.value / 100; });
   var rounds = $('#roundsSelect');
-  if (rounds) rounds.addEventListener('change', function () { debate.maxRounds = parseInt(rounds.value, 10) || 5; });
+  if (rounds) { try { var sr = localStorage.getItem('debate-arena-rounds'); if (sr) { rounds.value = sr; debate.maxRounds = parseInt(sr,10)||5; } } catch(e) {}
+    rounds.addEventListener('change', function () { debate.maxRounds = parseInt(rounds.value, 10) || 5; try { localStorage.setItem('debate-arena-rounds', rounds.value); } catch(e) {} }); }
   var points = $('#pointsSelect');
   if (points) { try { var savedPoints = localStorage.getItem('debate-arena-points'); if (savedPoints) { points.value = savedPoints; debate.pointsPerTurn = parseInt(savedPoints,10)||1; } } catch(e) {}
     points.addEventListener('change', function () { debate.pointsPerTurn = parseInt(points.value, 10) || 1; try { localStorage.setItem('debate-arena-points', points.value); } catch(e) {} }); }
@@ -1059,7 +1087,7 @@ if (typeof window !== 'undefined') {
     parseYouTubeId: parseYouTubeId, buildHistoryMessages: buildHistoryMessages,
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
-    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, continueDebate: continueDebate,
+    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate,
     setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },
@@ -1102,6 +1130,7 @@ function applyAuthGate() {
   var signedIn = !!(authSession && authSession.access_token) || (typeof window !== 'undefined' && window.__mockEngine);
   var gate = $('#authGate'); if (gate) gate.hidden = signedIn;
   var bar = $('#authBar'); if (bar) bar.hidden = !signedIn;
+  if (!signedIn) { var cl = $('#chatList'); if (cl) cl.innerHTML = '<p class="note">Sign in to see saved debates.</p>'; }
   var who = $('#authWho');
   if (who) who.textContent = authSession && authSession.user ? authSession.user.email : '';
   if (signedIn) loadChatList();
@@ -1192,12 +1221,15 @@ async function saveChat() {
     loadChatList();
   } catch (e) {} finally { chatSaving = false; }
 }
-async function loadChatList() {
+async function loadChatList(_retried) {
   var list = $('#chatList');
   if (!list || !authSession) return;
   try {
     var r = await fetch(SB_URL + '/rest/v1/debate_chats?select=id,title,updated_at&order=updated_at.desc&limit=50', { headers: authHeaders() });
+    if (r.status === 401 && !_retried && await refreshSession()) return loadChatList(true);
+    if (!r.ok) { list.innerHTML = '<p class="note">Saved debates could not load (' + r.status + ') — sign in again if this persists.</p>'; return; }
     var rows = await r.json();
+    if (!Array.isArray(rows)) { list.innerHTML = '<p class="note">Saved debates could not load — sign in again if this persists.</p>'; return; }
     list.innerHTML = '';
     (Array.isArray(rows) ? rows : []).forEach(function (row) {
       var wrap = document.createElement('div');
@@ -1237,6 +1269,7 @@ async function openChat(id) {
     debate.chatId = rows[0].id;
     debate.topic = rows[0].topic || rows[0].title || '';
     debate.transcript = rows[0].transcript || [];
+    debate.sourceContext = ''; debate.sourceLabel = ''; debate.pendingQuestion = null;
     debate.round = 0;
     var input = $('#topicInput'); if (input) input.value = debate.topic;
     var box = $('#transcript');
