@@ -1,23 +1,20 @@
-// Debate Arena — Groq relay. The GROQ_API_KEY secret lives in Supabase
-// (Edge Functions > Secrets); it never reaches the browser or GitHub.
-// Deploy: Dashboard > Edge Functions > Deploy a new function > Via Editor,
-// name it exactly "debate", paste this file, Deploy. Turn OFF "Verify JWT"
-// for this function if the dashboard asks (the page sends the public
-// publishable key; abuse is capped by the rate limit + token caps below).
+// Debate Arena relay v2 — private (signed-in user only) + web fact-check.
+// Secrets (Edge Functions > Secrets): GROQ_API_KEY required.
+// Optional: TAVILY_API_KEY (free at tavily.com, 1,000 searches/mo) for real
+// web search in fact-checks. Without it, fact-check falls back to Wikipedia
+// + Crossref lookups (weaker, still real sources).
+// Deploy: Dashboard > Edge Functions > debate > paste this > Deploy.
+// Verify JWT must be OFF (the function verifies the user itself below).
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-
-// Free-tier Groq chat models, best first. On a 429 (daily/minute cap) the
-// relay falls through to the next model instead of failing the debate.
 const MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+const SB_URL = Deno.env.get("SUPABASE_URL") || "https://xwekulsnfarjibawqqih.supabase.co";
+const SB_ANON = Deno.env.get("SUPABASE_ANON_KEY") || "";
 
-// Simple per-IP rate limit (in-memory; resets when the function recycles).
-// A 6-round debate is ~18 calls, so 60/min/IP is generous for one human
-// and useless for a scraper draining the free quota.
 const hits = new Map<string, number[]>();
 function rateLimited(ip: string): boolean {
   const now = Date.now();
@@ -26,29 +23,139 @@ function rateLimited(ip: string): boolean {
   hits.set(ip, arr);
   return arr.length > 60;
 }
-
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...CORS, "Content-Type": "application/json" },
-  });
+  return new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 }
+
+// Only Joseph: the request must carry a real signed-in user's token.
+async function requireUser(req: Request): Promise<boolean> {
+  const auth = req.headers.get("authorization") || "";
+  if (!auth.startsWith("Bearer ") || auth.length < 60) return false;
+  try {
+    const r = await fetch(`${SB_URL}/auth/v1/user`, {
+      headers: { apikey: SB_ANON, Authorization: auth },
+    });
+    if (!r.ok) return false;
+    const u = await r.json();
+    return !!(u && u.id);
+  } catch {
+    return false;
+  }
+}
+
+async function groqStream(key: string, messages: unknown[], temperature: number, maxTokens: number): Promise<Response> {
+  let lastStatus = 0;
+  let lastText = "";
+  for (const model of MODELS) {
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true }),
+    });
+    if (r.ok && r.body) {
+      return new Response(r.body, { headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+    }
+    lastStatus = r.status;
+    lastText = await r.text().catch(() => "");
+    if (r.status !== 429) break;
+  }
+  return json(
+    { error: `Groq answered ${lastStatus}. ${lastStatus === 429 ? "Free daily limit hit on all models — try again tomorrow or use the local engine." : lastText.slice(0, 200)}` },
+    lastStatus === 429 ? 429 : 502,
+  );
+}
+
+// ---- web search for fact-checking ----
+type Hit = { title: string; url: string; snippet: string };
+async function tavilySearch(query: string): Promise<Hit[]> {
+  const key = Deno.env.get("TAVILY_API_KEY");
+  if (!key) return [];
+  const r = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_key: key, query, max_results: 5, search_depth: "basic" }),
+  });
+  if (!r.ok) return [];
+  const j = await r.json();
+  return (j.results || []).map((x: { title?: string; url?: string; content?: string }) => ({
+    title: x.title || "", url: x.url || "", snippet: (x.content || "").slice(0, 500),
+  }));
+}
+async function wikiSearch(query: string): Promise<Hit[]> {
+  const r = await fetch(
+    `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=3&format=json`,
+    { headers: { "User-Agent": "DebateArena/1.0 (fact-check)" } },
+  );
+  if (!r.ok) return [];
+  const j = await r.json();
+  return ((j.query && j.query.search) || []).map((x: { title?: string; snippet?: string }) => ({
+    title: `Wikipedia: ${x.title || ""}`,
+    url: `https://en.wikipedia.org/wiki/${encodeURIComponent((x.title || "").replace(/ /g, "_"))}`,
+    snippet: (x.snippet || "").replace(/<[^>]+>/g, "").slice(0, 500),
+  }));
+}
+async function crossrefSearch(query: string): Promise<Hit[]> {
+  const r = await fetch(
+    `https://api.crossref.org/works?query=${encodeURIComponent(query)}&rows=3&select=title,URL,published`,
+    { headers: { "User-Agent": "DebateArena/1.0 (fact-check)" } },
+  );
+  if (!r.ok) return [];
+  const j = await r.json();
+  return (((j.message || {}).items) || []).map((x: { title?: string[]; URL?: string }) => ({
+    title: `Study: ${(x.title || [""])[0]}`,
+    url: x.URL || "",
+    snippet: "",
+  }));
+}
+async function webSearch(query: string): Promise<Hit[]> {
+  const t = await tavilySearch(query).catch(() => []);
+  if (t.length) return t;
+  const [w, c] = await Promise.all([wikiSearch(query).catch(() => []), crossrefSearch(query).catch(() => [])]);
+  return [...w, ...c];
+}
+
+const AUDITOR =
+  "You are the MIDDLE avatar: a neutral fact-checker, not a debater. Never take a side. " +
+  "For each factual claim in the statement: quote the claim briefly, say Supported / Contradicted / Unverified " +
+  "based ONLY on the web search results provided, cite the result like [1] with its source name, and grade the " +
+  "debater's cited source A (primary/official/peer-reviewed) to F (none, or source does not support the claim). " +
+  "If the search results do not settle a claim, it is Unverified — never guess. " +
+  "End with one line: \"Verdict: ...\" naming the strongest and weakest claim. Be terse.";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
-
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   if (rateLimited(ip)) return json({ error: "Too many requests — wait a minute." }, 429);
+  if (!(await requireUser(req))) return json({ error: "Sign in first — Debate Arena is private." }, 401);
 
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) return json({ error: "GROQ_API_KEY secret is not set in Supabase." }, 500);
 
-  let body: { messages?: unknown; temperature?: unknown; maxTokens?: unknown };
+  let body: Record<string, unknown>;
   try {
     body = await req.json();
   } catch {
     return json({ error: "Bad JSON" }, 400);
+  }
+
+  if (body.mode === "factcheck") {
+    const statement = String(body.statement || "").slice(0, 4000);
+    const topic = String(body.topic || "").slice(0, 300);
+    if (!statement) return json({ error: "statement required" }, 400);
+    // Search the statement's own claims: strip citation brackets, cap length.
+    const query = `${topic} ${statement.replace(/\[Source:[^\]]*\]/g, "")}`.replace(/\s+/g, " ").slice(0, 220);
+    const hitsFound = await webSearch(query);
+    const evidence = hitsFound.length
+      ? hitsFound.map((h, i) => `[${i + 1}] ${h.title} (${h.url})\n${h.snippet}`).join("\n\n")
+      : "(no web results found)";
+    return groqStream(key, [
+      { role: "system", content: AUDITOR },
+      {
+        role: "user",
+        content: `Audit this statement from the ${String(body.speaker || "debater")} debater on the topic "${topic}".\n\nSTATEMENT:\n${statement}\n\nWEB SEARCH RESULTS:\n${evidence}`,
+      },
+    ], 0.2, 600);
   }
 
   const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -59,31 +166,7 @@ Deno.serve(async (req: Request) => {
     if (!["system", "user", "assistant"].includes(String(role))) return json({ error: "bad role" }, 400);
     if (typeof content !== "string" || content.length > 12000) return json({ error: "bad content" }, 400);
   }
-
   const temperature = Math.min(1.5, Math.max(0, Number(body.temperature ?? 0.7) || 0.7));
   const maxTokens = Math.min(800, Math.max(50, Number(body.maxTokens ?? 350) || 350));
-
-  let lastStatus = 0;
-  let lastText = "";
-  for (const model of MODELS) {
-    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true }),
-    });
-    if (r.ok && r.body) {
-      return new Response(r.body, {
-        headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
-      });
-    }
-    lastStatus = r.status;
-    lastText = await r.text().catch(() => "");
-    // 429 = free cap hit on this model: try the next one. Anything else
-    // (bad key, bad request) will fail the same way on every model.
-    if (r.status !== 429) break;
-  }
-  return json(
-    { error: `Groq answered ${lastStatus}. ${lastStatus === 429 ? "Free daily limit hit on all models — try again tomorrow or use the local engine." : lastText.slice(0, 200)}` },
-    lastStatus === 429 ? 429 : 502,
-  );
+  return groqStream(key, messages, temperature, maxTokens);
 });

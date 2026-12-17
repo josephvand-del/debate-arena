@@ -175,3 +175,23 @@ Edge Functions → Deploy a new function → Via Editor → name `debate` → pa
 the file → Deploy (Verify JWT off; the page sends the public publishable key).
 Browser (WebLLM) and local-server (Ollama) engines remain as fallbacks.
 Tests: `node test-v3.mjs`.
+
+## v4 — private, manual next, saved chats, web fact-check (Dec 17, 2026)
+
+- **Next arrow** next to Ask: Left speaks, fact-checker audits automatically,
+  then the other side waits until the arrow is clicked (time to read).
+- **Anti-empty turns:** personas must add a new number/study/example every
+  turn; a vague or source-less turn is retried once with a nudge.
+- **Private:** magic-link sign-in gate; the relay function rejects anonymous
+  calls (verifies the signed-in user). Code repo is still public — making it
+  private kills GitHub Pages on the free plan, so hosting would move.
+- **Saved chats:** left sidebar, stored in Supabase `debate_chats`
+  (migration `supabase/migrations/20261217_debate_chats.sql`, own-rows RLS).
+  Click a saved debate to reopen it.
+- **Web fact-check:** the relay searches the web for each statement's claims
+  (Tavily if `TAVILY_API_KEY` secret is set — free 1,000/mo; else Wikipedia +
+  Crossref) and the auditor marks claims Supported/Contradicted/Unverified
+  citing the results.
+Setup: run the migration in the SQL Editor, redeploy the `debate` function,
+add the Pages URL under Auth > URL Configuration > Redirect URLs.
+Tests: `node test-v4.mjs`.

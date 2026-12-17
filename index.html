@@ -7,6 +7,22 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<div id="authGate" class="auth-gate" hidden>
+  <div class="auth-box">
+    <h2>Debate Arena is private</h2>
+    <p>Sign in with your email to use it. A sign-in link will be emailed to you — no password.</p>
+    <div class="topic-row">
+      <input id="authEmail" type="text" placeholder="you@example.com" autocomplete="email">
+      <button id="magicBtn" class="btn primary">Email me a sign-in link</button>
+    </div>
+    <p class="note" id="authStatus"></p>
+  </div>
+</div>
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-head">Saved debates</div>
+  <div id="chatList"><p class="note">Sign in to see saved debates.</p></div>
+  <div class="auth-bar" id="authBar" hidden><span id="authWho"></span><button id="signOutBtn" class="btn small">Sign out</button></div>
+</aside>
 <header class="topbar">
   <h1>Debate Arena</h1>
   <p class="tag">Three AIs debate. One model, three voices — left, right, and a fact-checker in the middle.</p>
@@ -73,6 +89,7 @@
 <section class="askbar">
   <input id="askInput" type="text" placeholder="Ask a question in between…">
   <button id="askBtn" class="btn primary">Ask</button>
+  <button id="nextBtn" class="btn primary next-btn" disabled title="Next speaker">&#10132;</button>
 </section>
 
 <p class="fineprint">v3 note: "Cloud (Groq, free)" is the default — a strong model debates instantly, no download. Pick "Local server (drive)" to debate with the model on JosephDrive — the site finds Ollama on its own when the drive is plugged in and Ollama is running, or type another machine's address above. "Browser model" is the old in-browser mode (one-time download). The fact-checker judges the sources the debaters cite — it cannot browse the web yet, so it marks anything it can't check as "unverified" instead of guessing.</p>

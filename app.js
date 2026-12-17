@@ -32,7 +32,10 @@ var PERSONAS = {
       'Argue from conservative principles: limited government, free markets, individual liberty, strong national defense, traditional institutions. ' +
       'Be direct and specific. Every factual claim you make MUST cite a real source inline, like [Source: Bureau of Labor Statistics, 2024] or [Source: CBO report, 2023]. ' +
       'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
-      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own.',
+      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
+      'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
+      'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
+      'If the fact-checker graded your last source poorly, concede it in one clause and bring a stronger source.',
     pitch: 0.8, rate: 1.0
   },
   right: {
@@ -41,7 +44,10 @@ var PERSONAS = {
       'Argue from progressive principles: active government where markets fail, a strong social safety net, civil rights, climate action, workers\' bargaining power. ' +
       'Be direct and specific. Every factual claim you make MUST cite a real source inline, like [Source: Bureau of Labor Statistics, 2024] or [Source: CBO report, 2023]. ' +
       'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
-      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own.',
+      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
+      'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
+      'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
+      'If the fact-checker graded your last source poorly, concede it in one clause and bring a stronger source.',
     pitch: 1.25, rate: 1.0
   },
   middle: {
@@ -54,7 +60,9 @@ var PERSONAS = {
       'D = partisan blog, social post, or unnamed "studies show"; ' +
       'F = no source cited, or the cited source does not support the claim. ' +
       'End with one line: "Verdict: ..." naming the strongest and weakest claim. ' +
-      'If you cannot verify a claim from what was given, write "unverified" — never guess. You cannot browse the web. Be terse.',
+      'You are given web search results gathered for this statement. Check each claim AGAINST those results: ' +
+      'mark it Supported, Contradicted, or Unverified (search found nothing decisive), and cite the result number like [1] with its source name. ' +
+      'Never claim a search result says something it does not. If no search results were provided, grade citations only and mark claims unverified. Be terse.',
     pitch: 1.0, rate: 0.95
   }
 };
@@ -76,6 +84,9 @@ var debate = {
   transcript: [],           // { speaker: 'left'|'right'|'middle'|'user'|'system', text }
   pendingQuestion: null,
   stopping: false,
+  waitingNext: false,   // true after an audit: other side waits for the arrow
+  nextResolve: null,
+  chatId: null,         // Supabase debate_chats row id, when signed in
   runId: 0                 // incremented per debate; stale turns bail out
 };
 var voiceOn = true;
@@ -207,7 +218,7 @@ var cloudEngine = {
     cloudAbort = ctrl;
     var r = await fetch(CLOUD_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + CLOUD_KEY },
+      headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession && authSession.access_token ? authSession.access_token : CLOUD_KEY) },
       body: JSON.stringify({ messages: messages, temperature: (opts && opts.temperature != null) ? opts.temperature : 0.7, maxTokens: (opts && opts.maxTokens) ? opts.maxTokens : 350 }),
       signal: ctrl ? ctrl.signal : undefined
     });
@@ -439,8 +450,11 @@ async function speakTurn(speaker) {
   }
   var text = '';
   var run = debate.runId;
+  for (var attempt = 0; attempt < 2; attempt++) {
   try {
-    text = await chatComplete(PERSONAS[speaker].system, buildHistoryMessages(speaker), {
+    var hist = buildHistoryMessages(speaker);
+    if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt was too vague or repeated an earlier point. Say something NEW and specific: one hard number or named study with [Source: ...], directly answering the other side.' });
+    text = await chatComplete(PERSONAS[speaker].system, hist, {
       temperature: 0.7, maxTokens: 350,
       onToken: function (partial) {
         if (div) {
@@ -451,6 +465,9 @@ async function speakTurn(speaker) {
     });
   } catch (err) {
     text = '[The ' + PERSONAS[speaker].label + ' speaker could not answer: ' + (err && err.message ? err.message : err) + ']';
+    break;
+  }
+  if (text && text.length >= 140 && text.indexOf('[Source') !== -1) break;
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
   if (div) {
@@ -483,6 +500,11 @@ async function auditTurn(speaker) {
   var text = '';
   var run = debate.runId;
   try {
+    if (activeEngine === 'cloud' && !(typeof window !== 'undefined' && window.__mockEngine)) {
+      text = await cloudFactCheck(speaker, last.text, function (partial) {
+        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(partial);
+      });
+    } else {
     text = await chatComplete(PERSONAS.middle.system, [
       { role: 'user', content: 'Audit this statement from the ' + PERSONAS[speaker].label + ' debater. List each factual claim, its cited source, and grade the source A-F. End with a Verdict line.\n\n' + last.text }
     ], {
@@ -491,6 +513,7 @@ async function auditTurn(speaker) {
         if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(partial);
       }
     });
+    }
   } catch (err) {
     text = '[Fact-check unavailable: ' + (err && err.message ? err.message : err) + ']';
   }
@@ -503,6 +526,18 @@ async function auditTurn(speaker) {
   saveState();
   if (text && !debate.paused) speakText(text, 'middle');
   return text;
+}
+function waitForNext() {
+  debate.waitingNext = true;
+  updateControlButtons();
+  return new Promise(function (res) { debate.nextResolve = res; });
+}
+function pressNext() {
+  if (!debate.waitingNext) return;
+  debate.waitingNext = false;
+  var res = debate.nextResolve; debate.nextResolve = null;
+  updateControlButtons();
+  if (res) res();
 }
 async function waitWhilePaused() {
   while (debate.running && debate.paused && !debate.stopping) {
@@ -519,11 +554,14 @@ async function debateLoop() {
     await waitWhilePaused();
     await auditTurn('left');
     if (!debate.running || debate.stopping) break;
+    await waitForNext();           // Right waits for the arrow
     await waitWhilePaused();
+    if (!debate.running || debate.stopping) break;
     await speakTurn('right');
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
     await auditTurn('right');
+    if (debate.round < debate.maxRounds) await waitForNext();  // next round waits too
   }
   if (debate.running && !debate.stopping) {
     debate.running = false;
@@ -551,6 +589,7 @@ async function startDebate() {
   debate.sourceLabel = '';
   debate.round = 0;
   debate.transcript = [];
+  debate.chatId = null;
   debate.pendingQuestion = carriedQuestion;
   debate.stopping = false;
   debate.runId += 1;
@@ -593,6 +632,7 @@ function resumeDebate() {
   updateControlButtons();
 }
 function stopDebate() {
+  pressNext();
   debate.stopping = true;
   debate.running = false;
   debate.paused = false;
@@ -637,6 +677,12 @@ function updateControlButtons() {
     p.innerHTML = debate.paused ? '&#9654; Resume' : '&#9208; Pause';
   }
   if (s) s.disabled = !debate.running;
+  var n = $('#nextBtn');
+  if (n) {
+    n.disabled = !debate.waitingNext;
+    n.classList.toggle('pulse', !!debate.waitingNext);
+    n.title = debate.waitingNext ? 'Next speaker' : 'Waiting for the fact-check to finish';
+  }
 }
 function setTopicMeta(text) {
   var el = $('#topicMeta');
@@ -706,6 +752,7 @@ async function fetchYouTubeContext(videoId) {
 
 /* ---------------- persistence (transcript only; the model re-downloads from cache) ---------------- */
 function saveState() {
+  queueChatSave();
   try {
     localStorage.setItem(LS_STATE, JSON.stringify({
       topic: debate.topic, sourceContext: debate.sourceContext, sourceLabel: debate.sourceLabel,
@@ -785,6 +832,14 @@ function init() {
   if (vol) vol.addEventListener('input', function () { volume = vol.value / 100; });
   var rounds = $('#roundsSelect');
   if (rounds) rounds.addEventListener('change', function () { debate.maxRounds = parseInt(rounds.value, 10) || 6; });
+  var nextBtn = $('#nextBtn');
+  if (nextBtn) nextBtn.addEventListener('click', pressNext);
+  var magicBtn = $('#magicBtn');
+  if (magicBtn) magicBtn.addEventListener('click', sendMagicLink);
+  var signOutBtn = $('#signOutBtn');
+  if (signOutBtn) signOutBtn.addEventListener('click', signOut);
+  captureAuthFromUrl();
+  applyAuthGate();
   var askBtn = $('#askBtn');
   var askInput = $('#askInput');
   if (askBtn) askBtn.addEventListener('click', function () { askQuestion(askInput ? askInput.value : ''); if (askInput) askInput.value = ''; });
@@ -832,11 +887,162 @@ if (typeof window !== 'undefined') {
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
     askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn,
-    setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama,
+    setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },
     get activeEngine() { return activeEngine; },
     get ollamaModels() { return ollamaModels; },
     get ollamaModel() { return ollamaModel; }
   };
+}
+
+/* ---------------- private: Supabase auth + saved chats ---------------- */
+/* The site is Joseph's alone: magic-link sign-in, chats saved per-user in
+   Supabase (debate_chats, RLS), and the cloud relay rejects anonymous calls.
+   The publishable key below is public by design; the Groq key is not here. */
+var SB_URL = 'https://xwekulsnfarjibawqqih.supabase.co';
+var LS_AUTH = 'debate-arena-auth';
+var authSession = null;
+try { authSession = JSON.parse(localStorage.getItem(LS_AUTH) || 'null'); } catch (e) {}
+function authHeaders() {
+  return { 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY), 'Content-Type': 'application/json' };
+}
+function setAuthStatus(t) { var el = $('#authStatus'); if (el) el.textContent = t; }
+function applyAuthGate() {
+  var signedIn = !!(authSession && authSession.access_token) || (typeof window !== 'undefined' && window.__mockEngine);
+  var gate = $('#authGate'); if (gate) gate.hidden = signedIn;
+  var bar = $('#authBar'); if (bar) bar.hidden = !signedIn;
+  var who = $('#authWho');
+  if (who) who.textContent = authSession && authSession.user ? authSession.user.email : '';
+  if (signedIn) loadChatList();
+  updateStartButton();
+}
+async function sendMagicLink() {
+  var input = $('#authEmail');
+  var email = input ? input.value.trim() : '';
+  if (!email) { setAuthStatus('Type your email first.'); return; }
+  setAuthStatus('Sending sign-in link…');
+  try {
+    var r = await fetch(SB_URL + '/auth/v1/otp', {
+      method: 'POST', headers: { 'apikey': CLOUD_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, create_user: false, options: { email_redirect_to: location.href.split('#')[0] } })
+    });
+    setAuthStatus(r.ok ? 'Link sent — open it on this device to sign in.' : 'Could not send link (' + r.status + '). Is that the email on your Supabase account?');
+  } catch (e) { setAuthStatus('Network error sending link.'); }
+}
+function captureAuthFromUrl() {
+  if (typeof location === 'undefined' || !location.hash) return;
+  var h = new URLSearchParams(location.hash.slice(1));
+  var at = h.get('access_token');
+  if (!at) return;
+  authSession = { access_token: at, refresh_token: h.get('refresh_token'), user: null };
+  try { localStorage.setItem(LS_AUTH, JSON.stringify(authSession)); } catch (e) {}
+  history.replaceState(null, '', location.pathname + location.search);
+  fetch(SB_URL + '/auth/v1/user', { headers: authHeaders() }).then(function (r) { return r.json(); }).then(function (u) {
+    if (u && u.email) { authSession.user = { email: u.email, id: u.id }; try { localStorage.setItem(LS_AUTH, JSON.stringify(authSession)); } catch (e) {} }
+    applyAuthGate();
+  }).catch(function () { applyAuthGate(); });
+}
+function signOut() {
+  authSession = null;
+  try { localStorage.removeItem(LS_AUTH); } catch (e) {}
+  applyAuthGate();
+}
+/* Saved chats: left sidebar list, click to reopen, debate continues from it. */
+var chatSaveTimer = null;
+function queueChatSave() {
+  if (!authSession || !debate.topic || !debate.transcript.length) return;
+  if (chatSaveTimer) clearTimeout(chatSaveTimer);
+  chatSaveTimer = setTimeout(saveChat, 800);
+}
+async function saveChat() {
+  if (!authSession) return;
+  var payload = { title: trimText(debate.topic, 80), topic: debate.topic, transcript: debate.transcript, updated_at: new Date().toISOString() };
+  try {
+    if (debate.chatId) {
+      await fetch(SB_URL + '/rest/v1/debate_chats?id=eq.' + debate.chatId, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify(payload) });
+    } else {
+      var r = await fetch(SB_URL + '/rest/v1/debate_chats', {
+        method: 'POST',
+        headers: Object.assign({ 'Prefer': 'return=representation' }, authHeaders()),
+        body: JSON.stringify(payload)
+      });
+      var rows = await r.json();
+      if (rows && rows[0]) debate.chatId = rows[0].id;
+    }
+    loadChatList();
+  } catch (e) {}
+}
+async function loadChatList() {
+  var list = $('#chatList');
+  if (!list || !authSession) return;
+  try {
+    var r = await fetch(SB_URL + '/rest/v1/debate_chats?select=id,title,updated_at&order=updated_at.desc&limit=50', { headers: authHeaders() });
+    var rows = await r.json();
+    list.innerHTML = '';
+    (Array.isArray(rows) ? rows : []).forEach(function (row) {
+      var b = document.createElement('button');
+      b.className = 'chat-item' + (row.id === debate.chatId ? ' active' : '');
+      b.textContent = row.title || 'Untitled debate';
+      b.addEventListener('click', function () { openChat(row.id); });
+      list.appendChild(b);
+    });
+    if (!rows || !rows.length) list.innerHTML = '<p class="note">No saved debates yet.</p>';
+  } catch (e) {}
+}
+async function openChat(id) {
+  if (!authSession) return;
+  stopDebate();
+  try {
+    var r = await fetch(SB_URL + '/rest/v1/debate_chats?id=eq.' + id + '&select=*', { headers: authHeaders() });
+    var rows = await r.json();
+    if (!rows || !rows[0]) return;
+    debate.chatId = rows[0].id;
+    debate.topic = rows[0].topic || rows[0].title || '';
+    debate.transcript = rows[0].transcript || [];
+    debate.round = 0;
+    var input = $('#topicInput'); if (input) input.value = debate.topic;
+    var box = $('#transcript');
+    if (box) {
+      box.innerHTML = '';
+      debate.transcript.forEach(function (e) {
+        var div = document.createElement('div');
+        div.className = 'bubble ' + e.speaker;
+        div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + esc(e.text);
+        box.appendChild(div);
+      });
+    }
+    loadChatList();
+  } catch (e) {}
+}
+/* Fact-check with real web lookups: the Edge Function searches the web for
+   the statement's claims, then the model grades against what it found. */
+async function cloudFactCheck(speaker, statement, onToken) {
+  var r = await fetch(CLOUD_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY) },
+    body: JSON.stringify({ mode: 'factcheck', speaker: PERSONAS[speaker].label, statement: statement, topic: debate.topic })
+  });
+  if (!r || !r.ok) {
+    var detail = '';
+    try { var ej = await r.json(); detail = ej && ej.error ? ' ' + ej.error : ''; } catch (e) {}
+    throw new Error('Fact-check server answered ' + (r ? r.status : 'nothing') + '.' + detail);
+  }
+  var out = '';
+  var push = function (t) { out += t; if (onToken) onToken(out); };
+  var readLine = function (line) {
+    line = line.trim();
+    if (!line || line.indexOf('data:') !== 0) return;
+    var data = line.slice(5).trim();
+    if (data === '[DONE]') return;
+    try { var j = JSON.parse(data); var c = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if (c) push(c); } catch (e) {}
+  };
+  if (r.body && r.body.getReader) {
+    var reader = r.body.getReader(); var dec = new TextDecoder(); var buf = '';
+    while (true) { var chunk = await reader.read(); if (chunk.done) break;
+      buf += dec.decode(chunk.value, { stream: true });
+      var parts = buf.split('\n'); buf = parts.pop(); parts.forEach(readLine); }
+    if (buf) readLine(buf);
+  } else if (r.text) { (await r.text()).split('\n').forEach(readLine); }
+  return out.trim();
 }
