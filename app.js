@@ -30,9 +30,9 @@ var PERSONAS = {
     label: 'Left',
     system: 'You are the LEFT debater in a political debate: a progressive (Democrat-leaning) voice. ' +
       'Argue from progressive principles: active government where markets fail, a strong social safety net, civil rights, climate action, workers\' bargaining power. ' +
-      'Be direct and specific. Every factual claim you make MUST cite a real source inline, like [Source: Bureau of Labor Statistics, 2024] or [Source: CBO report, 2023]. ' +
+      'Be direct and specific. Every factual claim you make MUST cite a real source inline, exactly as [Source: TITLE](URL) copied from the VERIFIED SOURCES list given to you. ' +
       'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
-      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
+       +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
@@ -47,9 +47,9 @@ var PERSONAS = {
     label: 'Right',
     system: 'You are the RIGHT debater in a political debate: a conservative (Republican-leaning) voice. ' +
       'Argue from conservative principles: limited government, free markets, individual liberty, strong national defense, traditional institutions. ' +
-      'Be direct and specific. Every factual claim you make MUST cite a real source inline, like [Source: Bureau of Labor Statistics, 2024] or [Source: CBO report, 2023]. ' +
+      'Be direct and specific. Every factual claim you make MUST cite a real source inline, exactly as [Source: TITLE](URL) copied from the VERIFIED SOURCES list given to you. ' +
       'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
-      'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
+       +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
@@ -109,8 +109,13 @@ function $(sel) { return document.querySelector(sel); }
 function richText(s) {
   var out = esc(s);
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  var links = [];
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/g, function (m, t, u) {
+    links.push('<a href="' + u + '" target="_blank" rel="noopener">' + t + '</a>');
+    return '\u0001' + (links.length - 1) + '\u0002';
+  });
   out = out.replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  out = out.replace(/\u0001(\d+)\u0002/g, function (m, i) { return links[Number(i)]; });
   out = out.replace(/\[Source: ([^\]]+)\]/g, function (m, name) {
     return '[<a href="https://duckduckgo.com/?q=' + encodeURIComponent(name) + '" target="_blank" rel="noopener">Source: ' + name + '</a>]';
   });
@@ -243,6 +248,10 @@ var cloudEngine = {
       body: JSON.stringify({ messages: messages, temperature: (opts && opts.temperature != null) ? opts.temperature : 0.7, maxTokens: (opts && opts.maxTokens) ? opts.maxTokens : 350 }),
       signal: ctrl ? ctrl.signal : undefined
     });
+    if (r && r.status === 401 && !(opts && opts._retried) && await refreshSession()) {
+      opts = Object.assign({}, opts, { _retried: true });
+      return cloudEngine.chat(messages, onToken, opts);
+    }
     if (!r || !r.ok) {
       var detail = '';
       try { var ej = await r.json(); detail = ej && ej.error ? ' ' + ej.error : ''; } catch (e) {}
@@ -399,6 +408,7 @@ function setEngine(kind) {
   if (cb) cb.classList.toggle('active', activeEngine === 'cloud');
   var panel = $('#ollamaPanel');
   if (panel) panel.hidden = activeEngine !== 'ollama';
+  var mc = $('#modelCard'); if (mc) mc.hidden = activeEngine !== 'browser';
   updateStartButton();
 }
 async function autoDetectOllama() {
@@ -428,10 +438,11 @@ function buildHistoryMessages(speaker, limit) {
   if (debate.sourceContext) head += ' Source material for this debate: ' + debate.sourceContext;
   if (debate.pendingQuestion) head += ' The audience asks: "' + debate.pendingQuestion + '" — address it first, then continue your argument.';
   msgs.push({ role: 'user', content: head });
-  var recent = debate.transcript.filter(function (e) { return e.speaker !== 'system'; }).slice(-(limit || 6));
+  var recent = debate.transcript.filter(function (e) { return e.speaker !== 'system'; }).slice(-(limit || 8));
   recent.forEach(function (e) {
     var role = (e.speaker === speaker) ? 'assistant' : 'user';
-    msgs.push({ role: role, content: PERSONAS[e.speaker] ? ('[' + PERSONAS[e.speaker].label + ']: ' + e.text) : e.text });
+    var clean = String(e.text).split('Sources checked:')[0].trim();
+    msgs.push({ role: role, content: PERSONAS[e.speaker] ? ('[' + PERSONAS[e.speaker].label + ']: ' + clean) : clean });
   });
   return msgs;
 }
@@ -459,6 +470,14 @@ function setActiveAvatar(speaker) {
 /* Ground debaters in real sources BEFORE they speak: pull Wikipedia +
    Crossref hits for the topic and inject them; debaters may only cite
    these, with their real links. No evidence = argue without numbers. */
+function evidenceScore(h) {
+  var u = String(h.url || '').toLowerCase(), t = String(h.title || '').toLowerCase();
+  var score = Math.min(300, String(h.snippet || '').length) / 100;
+  if (/\.gov\b|\.edu\b|doi\.org|pubmed|oecd|cbo\.gov|bls\.gov|census/.test(u)) score += 5;
+  if (/journal|study|research|report|statistics|data/.test(t)) score += 2;
+  if (/facebook|instagram|twitter|x\.com|reddit|medium|substack|opinion/.test(u + t)) score -= 5;
+  return score;
+}
 async function fetchEvidence(speaker) {
   if (typeof fetch === 'undefined') return '';
   var lastOther = '';
@@ -477,8 +496,8 @@ async function fetchEvidence(speaker) {
   // Relay evidence first: full web search (Tavily) with real links.
   if (authSession) {
     try {
-      var er = await fetch(RELAY_URL, { method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authSession.access_token, 'apikey': SB_KEY },
+      var er = await fetch(CLOUD_URL, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authSession.access_token, 'apikey': CLOUD_KEY },
         body: JSON.stringify({ mode: 'evidence', query: q }) });
       if (er.ok) {
         var ej = await er.json();
@@ -496,7 +515,7 @@ async function fetchEvidence(speaker) {
       });
     }
   } catch (e) {}
-  try {
+  if (!hits.length) try {
     var cr = await fetch('https://api.crossref.org/works?rows=3&select=title,DOI,abstract&query=' + encodeURIComponent(q));
     if (cr.ok) {
       var cj = await cr.json();
@@ -508,6 +527,7 @@ async function fetchEvidence(speaker) {
   } catch (e) {}
   var usedTitles = [];
   debate.transcript.forEach(function (e) {
+    if (e.speaker === 'middle' || e.speaker === 'system') return;
     String(e.text).replace(/\[Source: ([^\]]+)\]/g, function (m, t) {
       usedTitles.push(t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()); return m;
     });
@@ -523,6 +543,8 @@ async function fetchEvidence(speaker) {
     var matches = topicWords.filter(function (w) { return hay.indexOf(w) !== -1; }).length;
     return matches >= Math.min(2, topicWords.length);
   });
+  hits.sort(function (a, b) { return evidenceScore(b) - evidenceScore(a); });
+  hits = hits.slice(0, 6);
   if (!hits.length) return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.';
   return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number.\n' +
     hits.map(function (h, i) { return '[' + (i + 1) + '] ' + h.title + ' — ' + h.url + '\n' + h.snippet; }).join('\n');
@@ -542,10 +564,11 @@ async function speakTurn(speaker) {
   }
   var text = '';
   var run = debate.runId;
+  var evidence = await fetchEvidence(speaker);
+  var noEvidence = !evidence || evidence.indexOf('none found') !== -1;
   for (var attempt = 0; attempt < 3; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
-    var evidence = await fetchEvidence(speaker);
     if (evidence) hist.push({ role: 'user', content: evidence });
     hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden.' });
     if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt broke the rules: too short, too many points, or a citation without a real link from the VERIFIED SOURCES list. Redo it fuller: exactly ' + debate.pointsPerTurn + ' point(s), three short paragraphs each (their claim, the evidence, your policy), each cited [Source: TITLE](URL) copied from that list.' });
@@ -566,7 +589,7 @@ async function speakTurn(speaker) {
   var citedUrls = [];
   text.replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { citedUrls.push(u); return m; });
   var hasRealLink = activeEngine !== 'cloud' || (citedUrls.length > 0 && citedUrls.every(function (u) { return evidence && evidence.indexOf(u) !== -1; }));
-  if (text && text.length >= 350 && pointCount <= debate.pointsPerTurn && hasRealLink) break;
+  if (text && text.length >= 350 && pointCount === debate.pointsPerTurn && (hasRealLink || noEvidence)) break;
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
   if (div) {
@@ -575,7 +598,7 @@ async function speakTurn(speaker) {
   }
   var finalUrls = [];
   String(text).replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { finalUrls.push(u); return m; });
-  if (activeEngine === 'cloud' && (!finalUrls.length || finalUrls.some(function (u) { return !evidence || evidence.indexOf(u) === -1; }))) {
+  if (activeEngine === 'cloud' && !noEvidence && (!finalUrls.length || finalUrls.some(function (u) { return !evidence || evidence.indexOf(u) === -1; }))) {
     text = '[Turn rejected — no verified source found for this point. Tap Next to continue.]';
   }
   if (!text) text = '[No answer came back — tap Next to continue.]';
@@ -763,6 +786,22 @@ function newDebate() {
   saveState();
   updateControlButtons();
 }
+function continueDebate() {
+  if (debate.running || !debate.topic) return;
+  debate.running = true; debate.stopping = false; debate.paused = false;
+  debate.round = Math.floor(debate.transcript.filter(function (e) { return e.speaker === 'left'; }).length);
+  updateControlButtons();
+  debateLoop();
+}
+function exportDebate() {
+  var lines = ['Debate: ' + debate.topic, ''];
+  debate.transcript.forEach(function (e) { lines.push((PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + ': ' + e.text, ''); });
+  var blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'debate-' + (debate.topic || 'arena').replace(/[^a-z0-9]+/gi,'-').slice(0,60) + '.txt';
+  a.click();
+}
 function askQuestion(q) {
   q = (q || '').trim();
   if (!q) return;
@@ -814,7 +853,8 @@ function pickVoice(speaker) {
 function speakText(text, speaker) {
   if (!voiceOn || typeof speechSynthesis === 'undefined' || !text) return;
   try {
-    var u = new SpeechSynthesisUtterance(text);
+    var spoken = String(text).replace(/\[Source: ([^\]]+)\]\([^)]*\)/g,'Source: $1').replace(/https?:\/\/\S+/g,'').replace(/[*#]/g,'');
+    var u = new SpeechSynthesisUtterance(spoken);
     var v = pickVoice(speaker);
     if (v) u.voice = v;
     u.pitch = PERSONAS[speaker] ? PERSONAS[speaker].pitch : 1.0;
@@ -936,13 +976,20 @@ function init() {
   var vol = $('#volumeSlider');
   if (vol) vol.addEventListener('input', function () { volume = vol.value / 100; });
   var points = $('#pointsSelect');
-  if (points) points.addEventListener('change', function () { debate.pointsPerTurn = parseInt(points.value, 10) || 1; });
+  if (points) { try { var savedPoints = localStorage.getItem('debate-arena-points'); if (savedPoints) { points.value = savedPoints; debate.pointsPerTurn = parseInt(savedPoints,10)||1; } } catch(e) {}
+    points.addEventListener('change', function () { debate.pointsPerTurn = parseInt(points.value, 10) || 1; try { localStorage.setItem('debate-arena-points', points.value); } catch(e) {} }); }
   var nextBtn = $('#nextBtn');
   if (nextBtn) nextBtn.addEventListener('click', pressNext);
   var pwBtn = $('#passwordBtn');
   if (pwBtn) pwBtn.addEventListener('click', signInPassword);
   var magicBtn = $('#magicBtn');
   if (magicBtn) magicBtn.addEventListener('click', sendMagicLink);
+  var revokeBtn = $('#revokeBtn');
+  if (revokeBtn) revokeBtn.addEventListener('click', revokeOtherSessions);
+  var exportBtn = $('#exportBtn');
+  if (exportBtn) exportBtn.addEventListener('click', exportDebate);
+  var continueBtn = $('#continueBtn');
+  if (continueBtn) continueBtn.addEventListener('click', continueDebate);
   var signOutBtn = $('#signOutBtn');
   if (signOutBtn) signOutBtn.addEventListener('click', signOut);
   captureAuthFromUrl();
@@ -993,7 +1040,7 @@ if (typeof window !== 'undefined') {
     parseYouTubeId: parseYouTubeId, buildHistoryMessages: buildHistoryMessages,
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
-    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn,
+    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, continueDebate: continueDebate,
     setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },
@@ -1086,7 +1133,15 @@ async function signInPassword() {
     applyAuthGate();
   } catch (e) { setAuthStatus('Network error signing in.'); }
 }
+async function revokeOtherSessions() {
+  if (!authSession) return;
+  try {
+    await fetch(SB_URL + '/auth/v1/logout?scope=others', { method: 'POST', headers: authHeaders() });
+    setAuthStatus('Other sessions revoked. This device stays signed in.');
+  } catch (e) { setAuthStatus('Could not revoke other sessions.'); }
+}
 function signOut() {
+  if (authSession) { try { fetch(SB_URL + '/auth/v1/logout?scope=local', { method: 'POST', headers: authHeaders() }); } catch (e) {} }
   authSession = null;
   try { localStorage.removeItem(LS_AUTH); } catch (e) {}
   applyAuthGate();
@@ -1098,8 +1153,10 @@ function queueChatSave() {
   if (chatSaveTimer) clearTimeout(chatSaveTimer);
   chatSaveTimer = setTimeout(saveChat, 800);
 }
+var chatSaving = false;
 async function saveChat() {
-  if (!authSession) return;
+  if (!authSession || chatSaving) { if (authSession) queueChatSave(); return; }
+  chatSaving = true;
   var payload = { title: trimText(debate.topic, 80), topic: debate.topic, transcript: debate.transcript, updated_at: new Date().toISOString() };
   try {
     if (debate.chatId) {
@@ -1114,7 +1171,7 @@ async function saveChat() {
       if (rows && rows[0]) debate.chatId = rows[0].id;
     }
     loadChatList();
-  } catch (e) {}
+  } catch (e) {} finally { chatSaving = false; }
 }
 async function loadChatList() {
   var list = $('#chatList');
@@ -1178,12 +1235,13 @@ async function openChat(id) {
 }
 /* Fact-check with real web lookups: the Edge Function searches the web for
    the statement's claims, then the model grades against what it found. */
-async function cloudFactCheck(speaker, statement, onToken) {
+async function cloudFactCheck(speaker, statement, onToken, _retried) {
   var r = await fetch(CLOUD_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY) },
     body: JSON.stringify({ mode: 'factcheck', speaker: PERSONAS[speaker].label, statement: statement, topic: debate.topic })
   });
+  if (r && r.status === 401 && !_retried && await refreshSession()) return cloudFactCheck(speaker, statement, onToken, true);
   if (!r || !r.ok) {
     var detail = '';
     try { var ej = await r.json(); detail = ej && ej.error ? ' ' + ej.error : ''; } catch (e) {}

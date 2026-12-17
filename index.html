@@ -23,11 +23,11 @@
 <aside class="sidebar" id="sidebar">
   <div class="sidebar-head">Saved debates</div>
   <div id="chatList"><p class="note">Sign in to see saved debates.</p></div>
-  <div class="auth-bar" id="authBar" hidden><span id="authWho"></span><button id="signOutBtn" class="btn small">Sign out</button></div>
+  <div class="auth-bar" id="authBar" hidden><span id="authWho"></span><button id="revokeBtn" class="btn small" title="Kill every other signed-in session for this account">Revoke other sessions</button><button id="signOutBtn" class="btn small">Sign out</button></div>
 </aside>
 <header class="topbar">
   <h1>Debate Arena</h1>
-  <p class="tag">Three AIs debate. One model, three voices — left, right, and a fact-checker in the middle.</p>
+  <p class="tag">Left (progressive) and Right (conservative) debate from verified sources; the middle fact-checker audits every claim against live web search.</p>
 </header>
 
 <section class="model-card" id="modelCard">
@@ -44,7 +44,7 @@
 <section class="engine-card" id="engineCard">
   <div class="engine-row">
     <span class="engine-label">Debate engine</span>
-    <button id="engineCloudBtn" class="btn engine-btn active">Cloud (Groq, free)</button>
+    <button id="engineCloudBtn" class="btn engine-btn active">Cloud (Groq + Gemini)</button>
     <button id="engineBrowserBtn" class="btn engine-btn">Browser model</button>
     <button id="engineOllamaBtn" class="btn engine-btn">Local server (drive)</button>
   </div>
@@ -76,7 +76,7 @@
 </section>
 
 <section class="controls">
-  <button id="newBtn" class="btn">&#65291; New debate</button>
+  <button id="newBtn" class="btn">&#65291; New debate</button><button id="continueBtn" class="btn">Continue debate</button><button id="exportBtn" class="btn">Export</button>
   <label class="voice-toggle"><input type="checkbox" id="voiceToggle"> Read aloud</label>
   <label class="vol">Volume <input type="range" id="volumeSlider" min="0" max="100" value="90"></label>
   <label class="rounds">Points at a time <select id="pointsSelect"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option></select></label>
@@ -92,7 +92,7 @@
   <button id="nextBtn" class="btn primary next-btn" disabled title="Next speaker">&#10132;</button>
 </section>
 
-<p class="fineprint">v3 note: "Cloud (Groq, free)" is the default — a strong model debates instantly, no download. Pick "Local server (drive)" to debate with the model on JosephDrive — the site finds Ollama on its own when the drive is plugged in and Ollama is running, or type another machine's address above. "Browser model" is the old in-browser mode (one-time download). The fact-checker judges the sources the debaters cite — it cannot browse the web yet, so it marks anything it can't check as "unverified" instead of guessing.</p>
+<p class="fineprint">Cloud engine: Groq drafts, Gemini writes the final. Debaters may only cite verified sources handed to them before speaking, with real links. The fact-checker searches the web per claim and grades Supported / Contradicted / Unverified. Browser and local-server engines are fallbacks without live grounding.</p>
 
 <script src="app.js"></script>
 </body>

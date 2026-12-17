@@ -176,6 +176,8 @@ async function webSearch(query: string): Promise<Hit[]> {
   for (const h of [...e, ...t]) {
     if (h.url && !seen.has(h.url)) { seen.add(h.url); merged.push(h); }
   }
+  const clean = merged.filter((h) => !/facebook\.com|instagram\.com|reddit\.com|x\.com\//i.test(h.url));
+  if (clean.length) return clean.slice(0, 8);
   if (merged.length) return merged.slice(0, 8);
   const [w, c] = await Promise.all([wikiSearch(query).catch(() => []), crossrefSearch(query).catch(() => [])]);
   return [...w, ...c];
@@ -248,25 +250,28 @@ Deno.serve(async (req: Request) => {
     }
     const seen = new Set<string>();
     const hitsFound: Hit[] = [];
-    for (const q of queries) {
-      for (const h of await webSearch(q)) {
-        if (h.url && !seen.has(h.url)) { seen.add(h.url); hitsFound.push(h); }
+    const batches = await Promise.all(queries.map((q) => webSearch(q).catch(() => [])));
+    for (const batch of batches) {
+      for (const h of batch) {
+        const titleKey = h.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        if (h.url && !seen.has(h.url) && !seen.has(titleKey)) { seen.add(h.url); seen.add(titleKey); hitsFound.push(h); }
       }
-      if (hitsFound.length >= 8) break;
     }
+    hitsFound.splice(8);
     const evidence = hitsFound.length
       ? hitsFound.map((h, i) => `[${i + 1}] ${h.title} (${h.url})\n${h.snippet}`).join("\n\n")
       : "(no web results found)";
     const links = hitsFound.length
       ? "\n\nSources checked:\n" + hitsFound.map((h, i) => `[${i + 1}] [${h.title.replace(/[\[\]]/g, "")}](${h.url.replace(/\(/g, "%28").replace(/\)/g, "%29")})`).join("\n")
       : "";
-    const resp = await ensembleStream(key, [
+    const auditMessages = [
       { role: "system", content: AUDITOR },
       {
         role: "user",
         content: `Audit this statement from the ${String(body.speaker || "debater")} debater on the topic "${topic}".\n\nSTATEMENT:\n${statement}\n\nWEB SEARCH RESULTS:\n${evidence}`,
       },
-    ], 0.2, 600);
+    ];
+    const resp = (await geminiStream(auditMessages, 0.2, 900)) || await groqStream(key, auditMessages, 0.2, 900);
     if (!links || !resp.body || !(resp.headers.get("content-type") || "").includes("text/event-stream")) return resp;
     const enc = new TextEncoder();
     const tail = enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: links } }] })}\n\n`);
@@ -290,6 +295,6 @@ Deno.serve(async (req: Request) => {
     if (typeof content !== "string" || content.length > 12000) return json({ error: "bad content" }, 400);
   }
   const temperature = Math.min(1.5, Math.max(0, Number(body.temperature ?? 0.7) || 0.7));
-  const maxTokens = Math.min(800, Math.max(50, Number(body.maxTokens ?? 350) || 350));
+  const maxTokens = Math.min(2000, Math.max(50, Number(body.maxTokens ?? 350) || 350));
   return ensembleStream(key, messages, temperature, maxTokens);
 });

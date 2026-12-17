@@ -1,0 +1,60 @@
+# Debate Arena deep-work log — round 1 (Dec 17, 2026)
+Prepared locally. NOT pushed/deployed. Joseph approves push + one relay redeploy.
+
+## Preflight / blast radius
+- Shared Supabase project xwekulsnfarjibawqqih (Bulk Finder + Penny Alerts + Debate Arena). No auth settings, Site URL, schema, or shared data touched. Relay changes additive only.
+- Airman Leaders separate project, untouched.
+
+## ROOT CAUSES FOUND
+1. **Evidence relay never ran**: fetchEvidence used undefined `RELAY_URL`/`SB_KEY` — threw, caught silently, fell back to Wikipedia/Crossref only. Exa/Tavily evidence grounding was dead code. Fixed to CLOUD_URL/CLOUD_KEY. This explains invented/weak citations all day.
+2. **Relay token cap 800** while client asks 1000–2600 → truncated/one-sentence turns. Raised to 2000.
+3. **Evidence refetched every retry attempt** (up to 3× latency/quota). Now once per turn.
+4. **No-evidence contradiction**: instruction said argue without source, enforcement then rejected the turn. Principle turns now allowed when no evidence.
+5. **401 refresh missing** on cloud chat + fact-check (only evidence/audit partial). Added refresh+retry once.
+6. **Crossref junk appended always** even with good relay hits. Now fallback only.
+7. **Auditor ensemble** (Groq draft+Gemini) caused inconsistency + latency. Auditor now Gemini-only, Groq fallback; ensemble kept for debaters (Joseph wants slow-good).
+8. **Save-chat race** could create duplicate rows. Guard added.
+9. **Sign-out local-only** never revoked server session. Now scope=local + "Revoke other sessions" button (scope=others) for the pasted-token loose end.
+10. **Reopened saved chat was a dead end** — no way to continue. Continue debate button added.
+11. **richText double-linking** bare-URL pass corrupted markdown hrefs. Placeholder-protected.
+12. **Persona contradictions**: "3-5 sentences" vs 3 paragraphs vs sentence-paragraphs; citation example format conflicted with verified-source format. Cleaned.
+13. **Auditor source-list titles polluted used-title dedupe**, blocking legit sources. Auditor entries excluded.
+14. **Points enforcement allowed 0 points** (`<=`). Now exact `===`.
+15. **History crowding**: auditor "Sources checked" lists ate context. Stripped; window 6→8.
+16. **TTS read URLs/markdown aloud**. Stripped.
+17. **Browser-model card clutter** shown in cloud mode. Hidden unless browser engine.
+18. **Stale UI text** ("cannot browse yet", "Groq free", one-model tagline). Updated.
+19. **Points selector reset** every load. Persisted.
+20. **Fact-check searches sequential** → parallel; title dedupe; social-domain junk filter.
+
+## Added
+- Evidence ranking: .gov/.edu/DOI/OECD/CBO/BLS first, social/opinion last, cap 6.
+- Export debate (.txt download), Continue debate, Revoke other sessions.
+- Thinking indicator on streaming bubbles; mobile control wrapping.
+- test-deep.mjs: simulated failure-transcript harness (Kirk/Lancet/billionaires patterns).
+
+## Checked and found CLEAN (next round: don't re-tread)
+- XSS: richText escapes first, links http(s) only, titles via textContent in sidebar.
+- Secrets: no Groq/Gemini/Exa/Tavily keys in page/repo; publishable key only.
+- Relay auth: requireUser verifies signed-in user; rate limit 60/min/IP; message validation.
+- RLS saved chats own-rows (migration reviewed earlier today).
+- YouTube parse/oEmbed fallback; Ollama probe timeout; WebLLM load path.
+- Next-arrow pacing, pause/stop, ask-in-between carry-over.
+
+## Tests
+- node --check app.js OK
+- test-v5.mjs ALL PASS (one expectation updated: no-evidence turns no longer silently rejected)
+- test-deep.mjs ALL PASS (10 checks)
+- NOT verified live: relay ensemble/Gemini model names, Exa evidence after constant fix, revoke endpoint against Joseph's account. Needs his redeploy + one live debate.
+
+## Remaining weaknesses (honest)
+- Evidence relevance still keyword-based; semantic rerank would help.
+- Auditor snippet-level verification, not full-page fetch.
+- Consensus topics can still drift to agreement; policy-pivot is prompt-level, not enforced.
+- Gemini free-tier model names may shift; fallback chain mitigates.
+- No Google Fact Check / OpenAlex / FRED yet (keys/effort pending Joseph).
+- Duplicate saved debates from earlier race remain in his list (delete via ×).
+
+## Files changed (local only)
+app.js, index.html, styles.css, README.md, test-v5.mjs, test-deep.mjs (new),
+supabase/functions/debate/index.ts (ONE batched redeploy file).

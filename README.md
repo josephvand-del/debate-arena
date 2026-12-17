@@ -205,3 +205,14 @@ web search, stream Groq reply, append source links. No further relay changes
 without Joseph explicitly unfreezing it — all debate improvements (prompts,
 UI, flow, saved chats) go in the page on GitHub Pages, which auto-updates.
 Reason: every relay change costs Joseph a manual Supabase redeploy.
+
+## Deep-work session (Dec 17, 2026, prepared locally — not pushed)
+Root cause found: evidence fetch used undefined RELAY_URL/SB_KEY constants,
+so relay evidence silently failed and debaters grounded on Wikipedia only.
+Fixed that, relay token cap 800->2000 (client asks 1000+), evidence fetched
+once per turn, exact points, no-evidence principle turns allowed, evidence
+ranking (gov/edu/journal first, social last), 401 refresh-retry on cloud
+chat + fact-check, save-chat race guard, sign-out server-side + Revoke
+other sessions, Continue debate for reopened chats, auditor single-model
+for consistency, parallel claim searches, junk-domain filter.
+Tests: test-v5.mjs + test-deep.mjs ALL PASS. See DEEP-WORK-LOG.md.

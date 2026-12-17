@@ -188,3 +188,10 @@ body { max-width: 1120px; padding-left: 252px; }
   color: var(--muted); cursor: pointer; font-size: 16px; padding: 0 9px; }
 .chat-delete:hover { color: #e05252; border-color: #e05252; }
 .bubble a { color: var(--accent); word-break: break-all; }
+/* deep-work: thinking indicator + mobile controls */
+.bubble.streaming::after { content: ' …thinking'; color: var(--muted); font-size: 12px; }
+@media (max-width: 560px) {
+  .controls, .askbar, .topic-row, .engine-row { flex-wrap: wrap; }
+  .askbar input { min-width: 0; flex: 1 1 60%; }
+  .next-btn { padding: 10px 22px; }
+}
