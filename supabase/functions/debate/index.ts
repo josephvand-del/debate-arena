@@ -50,7 +50,7 @@ async function groqStream(key: string, messages: unknown[], temperature: number,
     const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true }),
+      body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true, reasoning_effort: "low" }),
     });
     if (r.ok && r.body) {
       return new Response(r.body, { headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });

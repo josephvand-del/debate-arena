@@ -455,7 +455,7 @@ async function speakTurn(speaker) {
     var hist = buildHistoryMessages(speaker);
     if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt was too vague or repeated an earlier point. Say something NEW and specific: one hard number or named study with [Source: ...], directly answering the other side.' });
     text = await chatComplete(PERSONAS[speaker].system, hist, {
-      temperature: 0.7, maxTokens: 350,
+      temperature: 0.7, maxTokens: 800,
       onToken: function (partial) {
         if (div) {
           div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + esc(partial);
@@ -474,6 +474,7 @@ async function speakTurn(speaker) {
     div.classList.remove('streaming');
     div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + esc(text);
   }
+  if (!text) text = '[No answer came back — tap Next to continue, or Stop and restart the debate.]';
   debate.transcript.push({ speaker: speaker, text: text });
   debate.pendingQuestion = null;
   saveState();
@@ -508,7 +509,7 @@ async function auditTurn(speaker) {
     text = await chatComplete(PERSONAS.middle.system, [
       { role: 'user', content: 'Audit this statement from the ' + PERSONAS[speaker].label + ' debater. List each factual claim, its cited source, and grade the source A-F. End with a Verdict line.\n\n' + last.text }
     ], {
-      temperature: 0.2, maxTokens: 300,
+      temperature: 0.2, maxTokens: 800,
       onToken: function (partial) {
         if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(partial);
       }
