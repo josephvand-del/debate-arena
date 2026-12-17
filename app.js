@@ -35,7 +35,7 @@ var PERSONAS = {
       'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
-      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. ' +
+      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
       'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
@@ -52,7 +52,7 @@ var PERSONAS = {
       'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
-      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. ' +
+      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
       'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
@@ -466,7 +466,13 @@ async function fetchEvidence(speaker) {
     var e = debate.transcript[i];
     if (e.speaker !== speaker && e.speaker !== 'middle' && e.speaker !== 'system') { lastOther = e.text; break; }
   }
-  var q = (debate.topic + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '')).replace(/\s+/g, ' ').slice(0, 180);
+  var cleanTopic = debate.topic.replace(/\b(good thing|bad thing|good or bad|should we|is it|was it|are they)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  var q = (cleanTopic + ' research data evidence ' + lastOther.replace(/\[Source:[^\]]*\]/g, '').slice(0, 80)).replace(/\s+/g, ' ').slice(0, 180);
+  var usedUrls = [];
+  debate.transcript.forEach(function (e) {
+    String(e.text).replace(/\((https?:\/\/[^)\s]+)\)/g, function (m, u) { usedUrls.push(u); return m; });
+  });
+  var topicWords = cleanTopic.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length > 4; });
   var hits = [];
   // Relay evidence first: full web search (Tavily) with real links.
   if (authSession) {
@@ -500,6 +506,12 @@ async function fetchEvidence(speaker) {
       });
     }
   } catch (e) {}
+  hits = hits.filter(function (h) {
+    if (usedUrls.indexOf(h.url) !== -1) return false;
+    if (!topicWords.length) return true;
+    var hay = (h.title + ' ' + h.snippet).toLowerCase();
+    return topicWords.some(function (w) { return hay.indexOf(w) !== -1; });
+  });
   if (!hits.length) return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.';
   return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number.\n' +
     hits.map(function (h, i) { return '[' + (i + 1) + '] ' + h.title + ' — ' + h.url + '\n' + h.snippet; }).join('\n');
@@ -542,7 +554,7 @@ async function speakTurn(speaker) {
   var pointCount = (text.match(/Point \d+:/g) || []).length;
   var citedUrls = [];
   text.replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { citedUrls.push(u); return m; });
-  var hasRealLink = citedUrls.length > 0 && citedUrls.every(function (u) { return !evidence || evidence.indexOf(u) !== -1; });
+  var hasRealLink = activeEngine !== 'cloud' || (citedUrls.length > 0 && citedUrls.every(function (u) { return evidence && evidence.indexOf(u) !== -1; }));
   if (text && text.length >= 100 && pointCount <= debate.pointsPerTurn && hasRealLink) break;
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
@@ -550,7 +562,12 @@ async function speakTurn(speaker) {
     div.classList.remove('streaming');
     div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(text);
   }
-  if (!text) text = '[No answer came back — tap Next to continue, or Stop and restart the debate.]';
+  var finalUrls = [];
+  String(text).replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { finalUrls.push(u); return m; });
+  if (activeEngine === 'cloud' && (!finalUrls.length || finalUrls.some(function (u) { return !evidence || evidence.indexOf(u) === -1; }))) {
+    text = '[Turn rejected — no verified source found for this point. Tap Next to continue.]';
+  }
+  if (!text) text = '[No answer came back — tap Next to continue.]';
   debate.transcript.push({ speaker: speaker, text: text });
   debate.pendingQuestion = null;
   saveState();
