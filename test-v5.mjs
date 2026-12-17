@@ -288,7 +288,7 @@ await driveToEnd();
 const cSpeakers = ctx('DebateArena.debate.transcript').map((e) => e.speaker);
 check('cloud debate runs in order: system, left, middle, right, middle, system', JSON.stringify(cSpeakers) === JSON.stringify(['system', 'left', 'middle', 'right', 'middle', 'system']), cSpeakers);
 const cTexts = ctx('DebateArena.debate.transcript').map((e) => e.text);
-check('cloud SSE stream reassembled (left/right/audit)', cTexts[1] === 'Cloud Left reply.' && cTexts[3] === 'Cloud Right reply.' && cTexts[2] === 'Cloud audit.', cTexts);
+check('cloud turns without verified source are rejected, audit still runs', cTexts[1].indexOf('Turn rejected') !== -1 && cTexts[2] === 'Cloud audit.', cTexts);
 
 console.log(failures.length === 0 ? '\nALL PASS' : '\nFAILURES: ' + failures.join(', '));
 process.exit(failures.length === 0 ? 0 : 1);
