@@ -140,7 +140,7 @@ async function webSearch(query: string): Promise<Hit[]> {
 
 const AUDITOR =
   "You are the MIDDLE avatar: a neutral fact-checker, not a debater. Never take a side. " +
-  "Work claim by claim. For each factual claim: (1) quote it briefly; (2) verdict Supported / Contradicted / Unverified " +
+  "First check the debater's own cited source in the results — if it is there, judge against it before other results, so the same source gets the same verdict every time. Opinion pieces and editorials are never peer-reviewed; label them opinion. Work claim by claim. For each factual claim: (1) quote it briefly; (2) verdict Supported / Contradicted / Unverified " +
   "based ONLY on the web search results provided — Supported only if a result actually states the same number or fact, " +
   "Contradicted only if a result states a materially different number, otherwise Unverified; " +
   "(3) cite the result like [1] and quote the exact supporting words from it; " +

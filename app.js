@@ -36,7 +36,7 @@ var PERSONAS = {
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
-      'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
+      'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close naming your side\'s concrete policy by name. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
       'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
@@ -53,7 +53,7 @@ var PERSONAS = {
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
-      'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
+      'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close naming your side\'s concrete policy by name. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
       'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
@@ -506,11 +506,22 @@ async function fetchEvidence(speaker) {
       });
     }
   } catch (e) {}
+  var usedTitles = [];
+  debate.transcript.forEach(function (e) {
+    String(e.text).replace(/\[Source: ([^\]]+)\]/g, function (m, t) {
+      usedTitles.push(t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()); return m;
+    });
+  });
+  var seenTitles = {};
   hits = hits.filter(function (h) {
     if (usedUrls.indexOf(h.url) !== -1) return false;
+    var normTitle = String(h.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (usedTitles.indexOf(normTitle) !== -1 || seenTitles[normTitle]) return false;
+    seenTitles[normTitle] = true;
     if (!topicWords.length) return true;
     var hay = (h.title + ' ' + h.snippet).toLowerCase();
-    return topicWords.some(function (w) { return hay.indexOf(w) !== -1; });
+    var matches = topicWords.filter(function (w) { return hay.indexOf(w) !== -1; }).length;
+    return matches >= Math.min(2, topicWords.length);
   });
   if (!hits.length) return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.';
   return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number.\n' +
