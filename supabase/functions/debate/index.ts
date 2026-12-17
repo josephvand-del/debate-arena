@@ -116,11 +116,15 @@ async function webSearch(query: string): Promise<Hit[]> {
 
 const AUDITOR =
   "You are the MIDDLE avatar: a neutral fact-checker, not a debater. Never take a side. " +
-  "For each factual claim in the statement: quote the claim briefly, say Supported / Contradicted / Unverified " +
-  "based ONLY on the web search results provided, cite the result like [1] with its source name, and grade the " +
-  "debater's cited source A (primary/official/peer-reviewed) to F (none, or source does not support the claim). " +
-  "If the search results do not settle a claim, it is Unverified — never guess. " +
-  "End with one line: \"Verdict: ...\" naming the strongest and weakest claim. Be terse.";
+  "Work claim by claim. For each factual claim: (1) quote it briefly; (2) verdict Supported / Contradicted / Unverified " +
+  "based ONLY on the web search results provided — Supported only if a result actually states the same number or fact, " +
+  "Contradicted only if a result states a materially different number, otherwise Unverified; " +
+  "(3) cite the result like [1] and quote the exact supporting words from it; " +
+  "(4) grade the debater's cited source A (primary/official/peer-reviewed and it supports the claim) to F (invented, " +
+  "unnamed, or does not support the claim) — a real-sounding source name with no matching result is an F, say so plainly. " +
+  "Ignore search results that are ads, stock tips, social posts, or off-topic; name them as junk evidence if they are all you got. " +
+  "Never fill gaps from your own knowledge. End with one line: \"Verdict: ...\" naming the strongest and weakest claim. " +
+  "One claim per paragraph, blank line between. Be terse.";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -143,9 +147,39 @@ Deno.serve(async (req: Request) => {
     const statement = String(body.statement || "").slice(0, 4000);
     const topic = String(body.topic || "").slice(0, 300);
     if (!statement) return json({ error: "statement required" }, 400);
-    // Search the statement's own claims: strip citation brackets, cap length.
-    const query = `${topic} ${statement.replace(/\[Source:[^\]]*\]/g, "")}`.replace(/\s+/g, " ").slice(0, 220);
-    const hitsFound = await webSearch(query);
+    // Targeted searches: ask the model for one short query per factual claim,
+    // search each, dedupe. Falls back to a single statement search.
+    let queries: string[] = [];
+    try {
+      const qr = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: MODELS[1], temperature: 0, max_tokens: 300, reasoning_effort: "low",
+          messages: [
+            { role: "system", content: "Extract the factual claims from the statement. Output ONLY a JSON array of up to 4 short web search queries, one per claim, each naming the statistic and its source if given. No other text." },
+            { role: "user", content: statement },
+          ],
+        }),
+      });
+      if (qr.ok) {
+        const qj = await qr.json();
+        const raw = qj.choices?.[0]?.message?.content || "[]";
+        const parsed = JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1));
+        if (Array.isArray(parsed)) queries = parsed.filter((q: unknown) => typeof q === "string").slice(0, 4);
+      }
+    } catch { /* fall through to single search */ }
+    if (!queries.length) {
+      queries = [`${topic} ${statement.replace(/\[Source:[^\]]*\]/g, "")}`.replace(/\s+/g, " ").slice(0, 220)];
+    }
+    const seen = new Set<string>();
+    const hitsFound: Hit[] = [];
+    for (const q of queries) {
+      for (const h of await webSearch(q)) {
+        if (h.url && !seen.has(h.url)) { seen.add(h.url); hitsFound.push(h); }
+      }
+      if (hitsFound.length >= 8) break;
+    }
     const evidence = hitsFound.length
       ? hitsFound.map((h, i) => `[${i + 1}] ${h.title} (${h.url})\n${h.snippet}`).join("\n\n")
       : "(no web results found)";
