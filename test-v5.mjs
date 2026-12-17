@@ -214,7 +214,7 @@ check('middle audit grades a source and gives a verdict', texts[2].indexOf('Grad
 check('right turn cites a source', texts[3].indexOf('[Source:') !== -1, texts[3]);
 check('one round recorded', ctx('DebateArena.debate.round') === 1);
 check('bubbles rendered into the transcript (6 children)', ctx("document.querySelector('#transcript').children.length") === 6, ctx("document.querySelector('#transcript').children.length"));
-check('read-aloud spoke the turns (mock speechSynthesis)', spoken.length >= 4, spoken.length);
+check('read-aloud is OFF by default (nothing spoken)', spoken.length === 0, spoken.length);
 
 /* ---------- pause / resume flags ---------- */
 ctx('DebateArena.debate.maxRounds = 8');

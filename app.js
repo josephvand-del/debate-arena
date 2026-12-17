@@ -90,7 +90,7 @@ var debate = {
   running: false,
   paused: false,
   round: 0,
-  maxRounds: 6,
+  maxRounds: 50,
   pointsPerTurn: 1,
   transcript: [],           // { speaker: 'left'|'right'|'middle'|'user'|'system', text }
   pendingQuestion: null,
