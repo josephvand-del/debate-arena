@@ -834,6 +834,8 @@ function init() {
   if (rounds) rounds.addEventListener('change', function () { debate.maxRounds = parseInt(rounds.value, 10) || 6; });
   var nextBtn = $('#nextBtn');
   if (nextBtn) nextBtn.addEventListener('click', pressNext);
+  var pwBtn = $('#passwordBtn');
+  if (pwBtn) pwBtn.addEventListener('click', signInPassword);
   var magicBtn = $('#magicBtn');
   if (magicBtn) magicBtn.addEventListener('click', sendMagicLink);
   var signOutBtn = $('#signOutBtn');
@@ -942,6 +944,25 @@ function captureAuthFromUrl() {
     if (u && u.email) { authSession.user = { email: u.email, id: u.id }; try { localStorage.setItem(LS_AUTH, JSON.stringify(authSession)); } catch (e) {} }
     applyAuthGate();
   }).catch(function () { applyAuthGate(); });
+}
+async function signInPassword() {
+  var email = ($('#authEmail') || {}).value || '';
+  var pw = ($('#authPassword') || {}).value || '';
+  email = email.trim();
+  if (!email || !pw) { setAuthStatus('Type your email and password.'); return; }
+  setAuthStatus('Signing in…');
+  try {
+    var r = await fetch(SB_URL + '/auth/v1/token?grant_type=password', {
+      method: 'POST', headers: { 'apikey': CLOUD_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: pw })
+    });
+    var j = await r.json();
+    if (!r.ok || !j.access_token) { setAuthStatus('Sign-in failed — check email/password (same account as Bulk Finder).'); return; }
+    authSession = { access_token: j.access_token, refresh_token: j.refresh_token, user: j.user ? { email: j.user.email, id: j.user.id } : null };
+    try { localStorage.setItem(LS_AUTH, JSON.stringify(authSession)); } catch (e) {}
+    setAuthStatus('');
+    applyAuthGate();
+  } catch (e) { setAuthStatus('Network error signing in.'); }
 }
 function signOut() {
   authSession = null;

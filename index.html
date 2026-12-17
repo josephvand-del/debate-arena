@@ -10,10 +10,12 @@
 <div id="authGate" class="auth-gate" hidden>
   <div class="auth-box">
     <h2>Debate Arena is private</h2>
-    <p>Sign in with your email to use it. A sign-in link will be emailed to you — no password.</p>
+    <p>Sign in with the same email and password as Bulk Finder — or get a sign-in link by email.</p>
     <div class="topic-row">
       <input id="authEmail" type="text" placeholder="you@example.com" autocomplete="email">
-      <button id="magicBtn" class="btn primary">Email me a sign-in link</button>
+      <input id="authPassword" type="password" placeholder="Password (same as Bulk Finder)" autocomplete="current-password">
+      <button id="passwordBtn" class="btn primary">Sign in</button>
+      <button id="magicBtn" class="btn">Email me a sign-in link</button>
     </div>
     <p class="note" id="authStatus"></p>
   </div>
