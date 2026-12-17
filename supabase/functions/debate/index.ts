@@ -148,7 +148,8 @@ const AUDITOR =
   "unnamed, or does not support the claim) — a real-sounding source name with no matching result is an F, say so plainly. " +
   "Ignore search results that are ads, stock tips, social posts, or off-topic; name them as junk evidence if they are all you got. " +
   "Never fill gaps from your own knowledge. End with one line: \"Verdict: ...\" naming the strongest and weakest claim. " +
-  "One claim per paragraph, blank line between. Be terse.";
+  "Audit ONLY claims actually stated in the statement — never split one sentence into extra claims about implications, costs, or principles. " +
+  "Format per claim, exactly: \"Claim: <short quote>\nVerdict: Supported/Contradicted/Unverified — <one plain sentence why, citing [n]>\nSource grade: X — <one short reason>\" Blank line between claims. Be terse and clear.";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
