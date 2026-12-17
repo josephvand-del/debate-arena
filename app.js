@@ -90,7 +90,7 @@ var debate = {
   running: false,
   paused: false,
   round: 0,
-  maxRounds: 50,
+  maxRounds: 5,
   pointsPerTurn: 1,
   transcript: [],           // { speaker: 'left'|'right'|'middle'|'user'|'system', text }
   pendingQuestion: null,
@@ -985,6 +985,8 @@ function init() {
   });
   var vol = $('#volumeSlider');
   if (vol) vol.addEventListener('input', function () { volume = vol.value / 100; });
+  var rounds = $('#roundsSelect');
+  if (rounds) rounds.addEventListener('change', function () { debate.maxRounds = parseInt(rounds.value, 10) || 5; });
   var points = $('#pointsSelect');
   if (points) { try { var savedPoints = localStorage.getItem('debate-arena-points'); if (savedPoints) { points.value = savedPoints; debate.pointsPerTurn = parseInt(savedPoints,10)||1; } } catch(e) {}
     points.addEventListener('change', function () { debate.pointsPerTurn = parseInt(points.value, 10) || 1; try { localStorage.setItem('debate-arena-points', points.value); } catch(e) {} }); }
