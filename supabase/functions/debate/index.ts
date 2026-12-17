@@ -1,5 +1,7 @@
 // Debate Arena relay v2 — private (signed-in user only) + web fact-check.
 // Secrets (Edge Functions > Secrets): GROQ_API_KEY required.
+// Optional: OPENALEX_API_KEY / SEMANTIC_SCHOLAR_API_KEY (free; keyless works
+// but shared pools rate-limit — academic evidence then just returns []).
 // Optional: TAVILY_API_KEY (free at tavily.com, 1,000 searches/mo) for real
 // web search in fact-checks. Without it, fact-check falls back to Wikipedia
 // + Crossref lookups (weaker, still real sources).
@@ -165,17 +167,70 @@ async function exaSearch(query: string): Promise<Hit[]> {
     snippet: ((h.highlights || []).join(" ") || h.text || "").slice(0, 500),
   })).filter((h: Hit) => h.url);
 }
+
+// ---- academic evidence: OpenAlex + Semantic Scholar (peer-reviewed) ----
+async function fetchJson(url: string, headers: Record<string,string> = {}): Promise<any | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const r = await fetch(url, { headers: { "User-Agent": "DebateArena/1.0 (fact-check)", ...headers }, signal: ctrl.signal });
+    if (!r.ok) return null; // 429 shared pool etc: no academic hits, debate continues
+    return await r.json();
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+function reconstructAbstract(inv: Record<string, number[]> | null | undefined): string {
+  if (!inv) return "";
+  const words: string[] = [];
+  for (const [w, positions] of Object.entries(inv)) for (const i of positions) words[i] = w;
+  return words.filter(Boolean).join(" ");
+}
+async function openAlexSearch(query: string): Promise<Hit[]> {
+  const key = Deno.env.get("OPENALEX_API_KEY");
+  const url = `https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=5&select=title,doi,publication_year,cited_by_count,abstract_inverted_index,primary_location` +
+    (key ? `&api_key=${encodeURIComponent(key)}` : "");
+  const j = await fetchJson(url);
+  if (!j || !Array.isArray(j.results)) return [];
+  return j.results.map((w: any) => {
+    const abstract = reconstructAbstract(w.abstract_inverted_index);
+    const landing = w.primary_location?.landing_page_url || w.doi || "";
+    return {
+      title: `Study: ${w.title || ""}${w.publication_year ? ` (${w.publication_year})` : ""}`,
+      url: landing,
+      snippet: abstract.slice(0, 400),
+    };
+  }).filter((h: Hit) => h.url && h.snippet);
+}
+async function semanticScholarSearch(query: string): Promise<Hit[]> {
+  const key = Deno.env.get("SEMANTIC_SCHOLAR_API_KEY");
+  const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}&limit=5&fields=title,abstract,url,year,citationCount,venue`;
+  const j = await fetchJson(url, key ? { "x-api-key": key } : {});
+  if (!j || !Array.isArray(j.data)) return [];
+  return j.data.map((w: any) => ({
+    title: `Study: ${w.title || ""}${w.year ? ` (${w.year})` : ""}${w.venue ? ` — ${w.venue}` : ""}`,
+    url: w.url || "",
+    snippet: (w.abstract || "").slice(0, 400),
+  })).filter((h: Hit) => h.url && h.snippet);
+}
 async function webSearch(query: string): Promise<Hit[]> {
-  // Exa (semantic + highlights) merged with Tavily (keyword), deduped.
-  const [e, t] = await Promise.all([
+  // Academic (OpenAlex + Semantic Scholar, real abstracts) ranked first,
+  // then Exa (semantic) + Tavily (keyword). Deduped by URL and title.
+  const [oa, s2, e, t] = await Promise.all([
+    openAlexSearch(query).catch(() => []),
+    semanticScholarSearch(query).catch(() => []),
     exaSearch(query).catch(() => []),
     tavilySearch(query).catch(() => []),
   ]);
   const seen = new Set<string>();
-  const merged: Hit[] = [];
-  for (const h of [...e, ...t]) {
-    if (h.url && !seen.has(h.url)) { seen.add(h.url); merged.push(h); }
-  }
+  const academicHits: Hit[] = [];
+  const webHits: Hit[] = [];
+  const add = (h: Hit, into: Hit[]) => {
+    const titleKey = h.title.toLowerCase().replace(/^study: /, "").replace(/[^a-z0-9]+/g, " ").trim();
+    if (h.url && !seen.has(h.url) && !seen.has(titleKey)) { seen.add(h.url); seen.add(titleKey); into.push(h); }
+  };
+  for (const h of [...oa, ...s2]) add(h, academicHits);
+  for (const h of [...e, ...t]) add(h, webHits);
+  // At least 2-3 academic when available; evidence list stays digestible.
+  const merged: Hit[] = [...academicHits.slice(0, 3), ...webHits, ...academicHits.slice(3)];
   const clean = merged.filter((h) => !/facebook\.com|instagram\.com|reddit\.com|x\.com\//i.test(h.url));
   if (clean.length) return clean.slice(0, 8);
   if (merged.length) return merged.slice(0, 8);

@@ -47,5 +47,16 @@ check('auditor budget 1600 relay', relay.includes('auditMessages, 0.2, 1600'));
 check('auditor strict format relay', relay.includes('STRICT OUTPUT FORMAT'));
 check('saved list error != empty', src.includes('Saved debates could not load'));
 check('continue extends rounds', src.includes('debate.maxRounds = debate.round + extra'));
+// academic evidence (OpenAlex + Semantic Scholar)
+check('openalex + s2 in relay', relay.includes('api.openalex.org/works') && relay.includes('api.semanticscholar.org/graph/v1/paper/search'));
+check('academic ranked first, cap 3 up front', relay.includes('academicHits.slice(0, 3)'));
+check('academic timeout + graceful 429', relay.includes('AbortController') && relay.includes('if (!r.ok) return null'));
+check('optional academic keys supported', relay.includes('OPENALEX_API_KEY') && relay.includes('SEMANTIC_SCHOLAR_API_KEY'));
+{ // abstract reconstruction, extracted verbatim from relay
+  const fnSrc = relay.slice(relay.indexOf('function reconstructAbstract'), relay.indexOf('async function openAlexSearch')).replace(': Record<string, number[]> | null | undefined','').replace(': string','').replace('const words: string[]','const words');
+  const reconstructAbstract = new Function(fnSrc + '; return reconstructAbstract;')();
+  check('abstract inverted-index reconstruction', reconstructAbstract({Abortion:[0],does:[1],not:[2],harm:[3],'mental':[4],health:[5]}) === 'Abortion does not harm mental health');
+  check('abstract null -> empty', reconstructAbstract(null) === '');
+}
 console.log(failures.length?'\nFAILURES: '+failures.join(', '):'\nALL PASS');
 process.exit(failures.length?1:0);

@@ -76,3 +76,8 @@ supabase/functions/debate/index.ts (ONE batched redeploy file).
 - Stance alignment is query+prompt level, not a verified stance classifier.
 - Auditor still snippet-level; format lock is prompt + client trim, not schema-enforced.
 - Live behavior unverified until Joseph redeploys relay + runs a debate.
+
+## Academic evidence — Dec 17, 2026
+- OpenAlex + Semantic Scholar merged into relay webSearch: academic hits (real abstract excerpts, ~400 chars) ranked first (up to 3 up front), then Exa/Tavily, dedupe URL+title, 6s timeouts, failures return [].
+- Live check from VM Dec 17: OpenAlex keyless shared-IP budget exhausted, Semantic Scholar keyless 429 — both handled gracefully; optional OPENALEX_API_KEY / SEMANTIC_SCHOLAR_API_KEY secrets supported for reliable quotas. Supabase egress IP may differ; unverified live until redeploy + debate.
+- test-deep +6 checks ALL PASS.
