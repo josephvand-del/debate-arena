@@ -258,7 +258,12 @@ var cloudEngine = {
       throw new Error('Cloud debate server answered ' + (r ? r.status : 'nothing') + '.' + detail);
     }
     var out = '';
-    var push = function (t) { out += t; if (onToken) onToken(out); };
+    var push = function (t) {
+      // Gemini's stream sends cumulative text; Groq sends deltas. Handle both.
+      if (t.length > out.length && t.indexOf(out) === 0) out = t;
+      else if (out.indexOf(t) === -1 || t.length > 40) out += t;
+      if (onToken) onToken(out);
+    };
     var readLine = function (line) {
       line = line.trim();
       if (!line || line.indexOf('data:') !== 0) return;
@@ -331,7 +336,12 @@ var ollamaEngine = {
     });
     if (!r || !r.ok) throw new Error('Local model server answered ' + (r ? r.status : 'nothing') + '. Is Ollama running and the drive plugged in?');
     var out = '';
-    var push = function (t) { out += t; if (onToken) onToken(out); };
+    var push = function (t) {
+      // Gemini's stream sends cumulative text; Groq sends deltas. Handle both.
+      if (t.length > out.length && t.indexOf(out) === 0) out = t;
+      else if (out.indexOf(t) === -1 || t.length > 40) out += t;
+      if (onToken) onToken(out);
+    };
     var readLine = function (line) {
       if (!line || !line.trim()) return;
       try { var j = JSON.parse(line); if (j.message && j.message.content) push(j.message.content); } catch (e) {}
@@ -1248,7 +1258,12 @@ async function cloudFactCheck(speaker, statement, onToken, _retried) {
     throw new Error('Fact-check server answered ' + (r ? r.status : 'nothing') + '.' + detail);
   }
   var out = '';
-  var push = function (t) { out += t; if (onToken) onToken(out); };
+  var push = function (t) {
+      // Gemini's stream sends cumulative text; Groq sends deltas. Handle both.
+      if (t.length > out.length && t.indexOf(out) === 0) out = t;
+      else if (out.indexOf(t) === -1 || t.length > 40) out += t;
+      if (onToken) onToken(out);
+    };
   var readLine = function (line) {
     line = line.trim();
     if (!line || line.indexOf('data:') !== 0) return;
