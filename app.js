@@ -923,9 +923,9 @@ async function sendMagicLink() {
   if (!email) { setAuthStatus('Type your email first.'); return; }
   setAuthStatus('Sending sign-in link…');
   try {
-    var r = await fetch(SB_URL + '/auth/v1/otp', {
+    var r = await fetch(SB_URL + '/auth/v1/otp?redirect_to=' + encodeURIComponent(location.href.split('#')[0]), {
       method: 'POST', headers: { 'apikey': CLOUD_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email, create_user: false, options: { email_redirect_to: location.href.split('#')[0] } })
+      body: JSON.stringify({ email: email, create_user: false })
     });
     setAuthStatus(r.ok ? 'Link sent — open it on this device to sign in.' : 'Could not send link (' + r.status + '). Is that the email on your Supabase account?');
   } catch (e) { setAuthStatus('Network error sending link.'); }
