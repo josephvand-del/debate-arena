@@ -981,6 +981,23 @@ var SB_URL = 'https://xwekulsnfarjibawqqih.supabase.co';
 var LS_AUTH = 'debate-arena-auth';
 var authSession = null;
 try { authSession = JSON.parse(localStorage.getItem(LS_AUTH) || 'null'); } catch (e) {}
+async function refreshSession() {
+  if (!authSession || !authSession.refresh_token) return false;
+  try {
+    var r = await fetch(SB_URL + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'apikey': CLOUD_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: authSession.refresh_token })
+    });
+    if (!r.ok) return false;
+    var j = await r.json();
+    if (!j.access_token) return false;
+    authSession = { access_token: j.access_token, refresh_token: j.refresh_token || authSession.refresh_token,
+      user: j.user ? { email: j.user.email, id: j.user.id } : authSession.user };
+    try { localStorage.setItem(LS_AUTH, JSON.stringify(authSession)); } catch (e) {}
+    return true;
+  } catch (e) { return false; }
+}
 function authHeaders() {
   return { 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY), 'Content-Type': 'application/json' };
 }
