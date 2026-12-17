@@ -196,7 +196,10 @@ Setup: run the migration in the SQL Editor, redeploy the `debate` function,
 add the Pages URL under Auth > URL Configuration > Redirect URLs.
 Tests: `node test-v4.mjs`.
 
-## Relay frozen (Dec 17, 2026, Joseph's call)
+## Relay unfrozen (Dec 17, 2026, Joseph: 'unfreeze completely, want good debates whenever i use it. searching good sources')
+Evidence mode added: debaters ground in Tavily web search before speaking.
+
+## Relay frozen (superseded same day)
 The `debate` Edge Function is frozen: verify signed-in user, claim-targeted
 web search, stream Groq reply, append source links. No further relay changes
 without Joseph explicitly unfreezing it — all debate improvements (prompts,

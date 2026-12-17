@@ -468,7 +468,19 @@ async function fetchEvidence(speaker) {
   }
   var q = (debate.topic + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '')).replace(/\s+/g, ' ').slice(0, 180);
   var hits = [];
-  try {
+  // Relay evidence first: full web search (Tavily) with real links.
+  if (authSession) {
+    try {
+      var er = await fetch(RELAY_URL, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authSession.access_token, 'apikey': SB_KEY },
+        body: JSON.stringify({ mode: 'evidence', query: q }) });
+      if (er.ok) {
+        var ej = await er.json();
+        (ej.hits || []).forEach(function (h) { if (h.title && h.url) hits.push(h); });
+      }
+    } catch (e) {}
+  }
+  if (!hits.length) try {
     var wr = await fetch('https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=4&srsearch=' + encodeURIComponent(q));
     if (wr.ok) {
       var wj = await wr.json();

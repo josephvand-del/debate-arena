@@ -143,6 +143,12 @@ Deno.serve(async (req: Request) => {
     return json({ error: "Bad JSON" }, 400);
   }
 
+  if (body.mode === "evidence") {
+    const query = String(body.query || "").slice(0, 300);
+    if (!query) return json({ error: "query required" }, 400);
+    const hits = await webSearch(query);
+    return json({ hits });
+  }
   if (body.mode === "factcheck") {
     const statement = String(body.statement || "").slice(0, 4000);
     const topic = String(body.topic || "").slice(0, 300);
