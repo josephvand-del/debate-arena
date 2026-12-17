@@ -195,3 +195,10 @@ Tests: `node test-v3.mjs`.
 Setup: run the migration in the SQL Editor, redeploy the `debate` function,
 add the Pages URL under Auth > URL Configuration > Redirect URLs.
 Tests: `node test-v4.mjs`.
+
+## Relay frozen (Dec 17, 2026, Joseph's call)
+The `debate` Edge Function is frozen: verify signed-in user, claim-targeted
+web search, stream Groq reply, append source links. No further relay changes
+without Joseph explicitly unfreezing it — all debate improvements (prompts,
+UI, flow, saved chats) go in the page on GitHub Pages, which auto-updates.
+Reason: every relay change costs Joseph a manual Supabase redeploy.
