@@ -456,6 +456,42 @@ function setActiveAvatar(speaker) {
   });
 }
 /* One debater speaks. Streams into a bubble, then reads it aloud. */
+/* Ground debaters in real sources BEFORE they speak: pull Wikipedia +
+   Crossref hits for the topic and inject them; debaters may only cite
+   these, with their real links. No evidence = argue without numbers. */
+async function fetchEvidence(speaker) {
+  if (typeof fetch === 'undefined') return '';
+  var lastOther = '';
+  for (var i = debate.transcript.length - 1; i >= 0; i--) {
+    var e = debate.transcript[i];
+    if (e.speaker !== speaker && e.speaker !== 'middle' && e.speaker !== 'system') { lastOther = e.text; break; }
+  }
+  var q = (debate.topic + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '')).replace(/\s+/g, ' ').slice(0, 180);
+  var hits = [];
+  try {
+    var wr = await fetch('https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=4&srsearch=' + encodeURIComponent(q));
+    if (wr.ok) {
+      var wj = await wr.json();
+      (wj.query && wj.query.search || []).forEach(function (h) {
+        hits.push({ title: h.title, url: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(h.title.replace(/ /g, '_')),
+          snippet: String(h.snippet || '').replace(/<[^>]+>/g, '') });
+      });
+    }
+  } catch (e) {}
+  try {
+    var cr = await fetch('https://api.crossref.org/works?rows=3&select=title,DOI,abstract&query=' + encodeURIComponent(q));
+    if (cr.ok) {
+      var cj = await cr.json();
+      ((cj.message && cj.message.items) || []).forEach(function (h) {
+        if (h.title && h.title[0] && h.DOI) hits.push({ title: h.title[0], url: 'https://doi.org/' + h.DOI,
+          snippet: String(h.abstract || '').replace(/<[^>]+>/g, '').slice(0, 300) });
+      });
+    }
+  } catch (e) {}
+  if (!hits.length) return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.';
+  return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number.\n' +
+    hits.map(function (h, i) { return '[' + (i + 1) + '] ' + h.title + ' — ' + h.url + '\n' + h.snippet; }).join('\n');
+}
 async function speakTurn(speaker) {
   if (!debate.running || debate.stopping) return null;
   setActiveAvatar(speaker);
@@ -474,6 +510,8 @@ async function speakTurn(speaker) {
   for (var attempt = 0; attempt < 2; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
+    var evidence = await fetchEvidence(speaker);
+    if (evidence) hist.push({ role: 'user', content: evidence });
     hist.push({ role: 'user', content: 'Make exactly ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn — no more. Number each point like "Point 1:" at the start of its paragraph. One source per point, cited as [Source: name, year].' });
     if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt was too vague or repeated an earlier point. Say something NEW and specific: one hard number or named study with [Source: ...], directly answering the other side.' });
     text = await chatComplete(PERSONAS[speaker].system, hist, {
