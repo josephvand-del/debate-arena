@@ -107,9 +107,33 @@ async function crossrefSearch(query: string): Promise<Hit[]> {
     snippet: "",
   }));
 }
+async function exaSearch(query: string): Promise<Hit[]> {
+  const key = Deno.env.get("EXA_API_KEY");
+  if (!key) return [];
+  const r = await fetch("https://api.exa.ai/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": key },
+    body: JSON.stringify({ query, numResults: 5, contents: { highlights: true } }),
+  });
+  if (!r.ok) return [];
+  const j = await r.json();
+  return (j.results || []).map((h: { title?: string; url?: string; highlights?: string[]; text?: string }) => ({
+    title: h.title || h.url || "", url: h.url || "",
+    snippet: ((h.highlights || []).join(" ") || h.text || "").slice(0, 500),
+  })).filter((h: Hit) => h.url);
+}
 async function webSearch(query: string): Promise<Hit[]> {
-  const t = await tavilySearch(query).catch(() => []);
-  if (t.length) return t;
+  // Exa (semantic + highlights) merged with Tavily (keyword), deduped.
+  const [e, t] = await Promise.all([
+    exaSearch(query).catch(() => []),
+    tavilySearch(query).catch(() => []),
+  ]);
+  const seen = new Set<string>();
+  const merged: Hit[] = [];
+  for (const h of [...e, ...t]) {
+    if (h.url && !seen.has(h.url)) { seen.add(h.url); merged.push(h); }
+  }
+  if (merged.length) return merged.slice(0, 8);
   const [w, c] = await Promise.all([wikiSearch(query).catch(() => []), crossrefSearch(query).catch(() => [])]);
   return [...w, ...c];
 }
