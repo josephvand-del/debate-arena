@@ -43,6 +43,46 @@ async function requireUser(req: Request): Promise<boolean> {
   }
 }
 
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
+async function geminiStream(messages: unknown[], temperature: number, maxTokens: number): Promise<Response | null> {
+  const key = Deno.env.get("GEMINI_API_KEY");
+  if (!key) return null;
+  for (const model of GEMINI_MODELS) {
+    try {
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true }),
+      });
+      if (r.ok && r.body) return new Response(r.body, { headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+    } catch { /* try next model */ }
+  }
+  return null;
+}
+async function groqDraft(key: string, messages: unknown[], temperature: number, maxTokens: number): Promise<string> {
+  try {
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model: MODELS[0], messages, temperature, max_tokens: maxTokens, reasoning_effort: "low" }),
+    });
+    if (!r.ok) return "";
+    const j = await r.json();
+    return j.choices?.[0]?.message?.content || "";
+  } catch { return ""; }
+}
+// Ensemble: Groq drafts, Gemini writes the final using the draft as raw
+// material. Falls back to Groq alone if Gemini is unavailable.
+async function ensembleStream(key: string, messages: unknown[], temperature: number, maxTokens: number): Promise<Response> {
+  if (!Deno.env.get("GEMINI_API_KEY")) return groqStream(key, messages, temperature, maxTokens);
+  const draft = await groqDraft(key, messages, temperature, maxTokens);
+  const finalMessages = draft
+    ? [...messages, { role: "user", content: `A first draft was written by another model:\n\n${draft}\n\nWrite the FINAL version yourself: keep what is strong, fix weak logic, strawmen, repetition, and any citation not copied exactly from the verified sources. Follow every instruction above exactly. Output only the final version.` }]
+    : messages;
+  const gem = await geminiStream(finalMessages, temperature, maxTokens);
+  if (gem) return gem;
+  return groqStream(key, messages, temperature, maxTokens);
+}
 async function groqStream(key: string, messages: unknown[], temperature: number, maxTokens: number): Promise<Response> {
   let lastStatus = 0;
   let lastText = "";
@@ -217,7 +257,7 @@ Deno.serve(async (req: Request) => {
     const links = hitsFound.length
       ? "\n\nSources checked:\n" + hitsFound.map((h, i) => `[${i + 1}] [${h.title.replace(/[\[\]]/g, "")}](${h.url.replace(/\(/g, "%28").replace(/\)/g, "%29")})`).join("\n")
       : "";
-    const resp = await groqStream(key, [
+    const resp = await ensembleStream(key, [
       { role: "system", content: AUDITOR },
       {
         role: "user",
@@ -248,5 +288,5 @@ Deno.serve(async (req: Request) => {
   }
   const temperature = Math.min(1.5, Math.max(0, Number(body.temperature ?? 0.7) || 0.7));
   const maxTokens = Math.min(800, Math.max(50, Number(body.maxTokens ?? 350) || 350));
-  return groqStream(key, messages, temperature, maxTokens);
+  return ensembleStream(key, messages, temperature, maxTokens);
 });
