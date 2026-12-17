@@ -37,7 +37,8 @@ var PERSONAS = {
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. ' +
       'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
-      'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. 5-7 short paragraphs total, never a wall of text. ' +
+      'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
+      'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. For each point say three things: what the other side claimed, why it is wrong or incomplete, and what your side does instead. No jargon without explaining it in the same sentence. ' +
       'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
       'If the fact-checker flagged your last source, do not repeat it and do not surrender the point — replace it with a stronger, real source and keep arguing your side.',
     pitch: 0.8, rate: 1.0
@@ -53,7 +54,8 @@ var PERSONAS = {
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. ' +
       'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
-      'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. 5-7 short paragraphs total, never a wall of text. ' +
+      'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
+      'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. For each point say three things: what the other side claimed, why it is wrong or incomplete, and what your side does instead. No jargon without explaining it in the same sentence. ' +
       'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
       'If the fact-checker flagged your last source, do not repeat it and do not surrender the point — replace it with a stronger, real source and keep arguing your side.',
     pitch: 1.25, rate: 1.0
@@ -89,6 +91,7 @@ var debate = {
   paused: false,
   round: 0,
   maxRounds: 6,
+  pointsPerTurn: 1,
   transcript: [],           // { speaker: 'left'|'right'|'middle'|'user'|'system', text }
   pendingQuestion: null,
   stopping: false,
@@ -97,7 +100,7 @@ var debate = {
   chatId: null,         // Supabase debate_chats row id, when signed in
   runId: 0                 // incremented per debate; stale turns bail out
 };
-var voiceOn = true;
+var voiceOn = false;
 var volume = 0.9;
 var speakTimer = null;
 
@@ -108,6 +111,9 @@ function richText(s) {
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   out = out.replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  out = out.replace(/\[Source: ([^\]]+)\]/g, function (m, name) {
+    return '[<a href="https://duckduckgo.com/?q=' + encodeURIComponent(name) + '" target="_blank" rel="noopener">Source: ' + name + '</a>]';
+  });
   return out;
 }
 function esc(s) {
@@ -468,6 +474,7 @@ async function speakTurn(speaker) {
   for (var attempt = 0; attempt < 2; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
+    hist.push({ role: 'user', content: 'Make exactly ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn — no more. Number each point like "Point 1:" at the start of its paragraph. One source per point, cited as [Source: name, year].' });
     if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt was too vague or repeated an earlier point. Say something NEW and specific: one hard number or named study with [Source: ...], directly answering the other side.' });
     text = await chatComplete(PERSONAS[speaker].system, hist, {
       temperature: 0.7, maxTokens: 800,
@@ -846,8 +853,8 @@ function init() {
   });
   var vol = $('#volumeSlider');
   if (vol) vol.addEventListener('input', function () { volume = vol.value / 100; });
-  var rounds = $('#roundsSelect');
-  if (rounds) rounds.addEventListener('change', function () { debate.maxRounds = parseInt(rounds.value, 10) || 6; });
+  var points = $('#pointsSelect');
+  if (points) points.addEventListener('change', function () { debate.pointsPerTurn = parseInt(points.value, 10) || 1; });
   var nextBtn = $('#nextBtn');
   if (nextBtn) nextBtn.addEventListener('click', pressNext);
   var pwBtn = $('#passwordBtn');
