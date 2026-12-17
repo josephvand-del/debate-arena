@@ -109,7 +109,7 @@ function $(sel) { return document.querySelector(sel); }
 function richText(s) {
   var out = esc(s);
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   out = out.replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
   out = out.replace(/\[Source: ([^\]]+)\]/g, function (m, name) {
     return '[<a href="https://duckduckgo.com/?q=' + encodeURIComponent(name) + '" target="_blank" rel="noopener">Source: ' + name + '</a>]';

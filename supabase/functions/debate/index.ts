@@ -215,7 +215,7 @@ Deno.serve(async (req: Request) => {
       ? hitsFound.map((h, i) => `[${i + 1}] ${h.title} (${h.url})\n${h.snippet}`).join("\n\n")
       : "(no web results found)";
     const links = hitsFound.length
-      ? "\n\nSources checked:\n" + hitsFound.map((h, i) => `[${i + 1}] [${h.title}](${h.url})`).join("\n")
+      ? "\n\nSources checked:\n" + hitsFound.map((h, i) => `[${i + 1}] [${h.title.replace(/[\[\]]/g, "")}](${h.url.replace(/\(/g, "%28").replace(/\)/g, "%29")})`).join("\n")
       : "";
     const resp = await groqStream(key, [
       { role: "system", content: AUDITOR },
