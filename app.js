@@ -519,7 +519,7 @@ async function speakTurn(speaker) {
   }
   var text = '';
   var run = debate.runId;
-  for (var attempt = 0; attempt < 2; attempt++) {
+  for (var attempt = 0; attempt < 3; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
     var evidence = await fetchEvidence(speaker);
@@ -540,7 +540,9 @@ async function speakTurn(speaker) {
     break;
   }
   var pointCount = (text.match(/Point \d+:/g) || []).length;
-  var hasRealLink = /\[Source:[^\]]+\]\(https?:\/\//.test(text);
+  var citedUrls = [];
+  text.replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { citedUrls.push(u); return m; });
+  var hasRealLink = citedUrls.length > 0 && citedUrls.every(function (u) { return !evidence || evidence.indexOf(u) !== -1; });
   if (text && text.length >= 100 && pointCount <= debate.pointsPerTurn && hasRealLink) break;
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
