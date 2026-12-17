@@ -9,7 +9,7 @@
 <body>
 <header class="topbar">
   <h1>Debate Arena</h1>
-  <p class="tag">Three local AIs. No tokens. One model, three voices.</p>
+  <p class="tag">Three AIs debate. One model, three voices — left, right, and a fact-checker in the middle.</p>
 </header>
 
 <section class="model-card" id="modelCard">
@@ -26,7 +26,8 @@
 <section class="engine-card" id="engineCard">
   <div class="engine-row">
     <span class="engine-label">Debate engine</span>
-    <button id="engineBrowserBtn" class="btn engine-btn active">Browser model</button>
+    <button id="engineCloudBtn" class="btn engine-btn active">Cloud (Groq, free)</button>
+    <button id="engineBrowserBtn" class="btn engine-btn">Browser model</button>
     <button id="engineOllamaBtn" class="btn engine-btn">Local server (drive)</button>
   </div>
   <div class="ollama-panel" id="ollamaPanel" hidden>
@@ -66,7 +67,7 @@
 </section>
 
 <main class="transcript" id="transcript">
-  <p class="empty" id="emptyNote">Pick a model, download it once, then enter a topic above. The left and right AIs will debate it, and the middle one will audit every claim's sources as they go.</p>
+  <p class="empty" id="emptyNote">Enter a topic above and start — the cloud engine needs no download. The left and right AIs will debate it, and the middle one will audit every claim's sources as they go.</p>
 </main>
 
 <section class="askbar">
@@ -74,7 +75,7 @@
   <button id="askBtn" class="btn primary">Ask</button>
 </section>
 
-<p class="fineprint">v2 note: pick "Local server (drive)" to debate with the model on JosephDrive — the site finds Ollama on its own when the drive is plugged in and Ollama is running, or type another machine's address above. "Browser model" is the old in-browser mode (one-time download). The fact-checker judges the sources the debaters cite — it cannot browse the web yet, so it marks anything it can't check as "unverified" instead of guessing.</p>
+<p class="fineprint">v3 note: "Cloud (Groq, free)" is the default — a strong model debates instantly, no download. Pick "Local server (drive)" to debate with the model on JosephDrive — the site finds Ollama on its own when the drive is plugged in and Ollama is running, or type another machine's address above. "Browser model" is the old in-browser mode (one-time download). The fact-checker judges the sources the debaters cite — it cannot browse the web yet, so it marks anything it can't check as "unverified" instead of guessing.</p>
 
 <script src="app.js"></script>
 </body>

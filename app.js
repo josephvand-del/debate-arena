@@ -104,6 +104,7 @@ function parseYouTubeId(url) {
 function getEngine() {
   if (typeof window !== 'undefined' && window.__mockEngine) return window.__mockEngine;
   if (activeEngine === 'ollama') return ollamaEngine;
+  if (activeEngine === 'cloud') return cloudEngine;
   return engine;
 }
 /* One chat call. `system` is the persona; `messages` is the trimmed debate
@@ -188,8 +189,53 @@ function updateStartButton() {
 }
 function engineReady() {
   if (activeEngine === 'ollama') return ollamaModels.length > 0;
+  if (activeEngine === 'cloud') return true;
   return modelReady;
 }
+
+
+/* ---------------- cloud engine (Groq via Supabase Edge Function) ---------------- */
+/* The Groq key lives ONLY in Supabase secrets (GROQ_API_KEY). This page calls
+   the `debate` Edge Function with the public publishable key; the function
+   holds the secret and relays to Groq. Nothing secret ships in this file. */
+var CLOUD_URL = 'https://xwekulsnfarjibawqqih.supabase.co/functions/v1/debate';
+var CLOUD_KEY = 'sb_publishable_EIBE-riBIT2UCrfP0X0HmA_gUSRTGpD';
+var cloudAbort = null;
+var cloudEngine = {
+  chat: async function (messages, onToken, opts) {
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    cloudAbort = ctrl;
+    var r = await fetch(CLOUD_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + CLOUD_KEY },
+      body: JSON.stringify({ messages: messages, temperature: (opts && opts.temperature != null) ? opts.temperature : 0.7, maxTokens: (opts && opts.maxTokens) ? opts.maxTokens : 350 }),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    if (!r || !r.ok) {
+      var detail = '';
+      try { var ej = await r.json(); detail = ej && ej.error ? ' ' + ej.error : ''; } catch (e) {}
+      throw new Error('Cloud debate server answered ' + (r ? r.status : 'nothing') + '.' + detail);
+    }
+    var out = '';
+    var push = function (t) { out += t; if (onToken) onToken(out); };
+    var readLine = function (line) {
+      line = line.trim();
+      if (!line || line.indexOf('data:') !== 0) return;
+      var data = line.slice(5).trim();
+      if (data === '[DONE]') return;
+      try { var j = JSON.parse(data); var c = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if (c) push(c); } catch (e) {}
+    };
+    if (r.body && r.body.getReader) {
+      var reader = r.body.getReader(); var dec = new TextDecoder(); var buf = '';
+      while (true) { var chunk = await reader.read(); if (chunk.done) break;
+        buf += dec.decode(chunk.value, { stream: true });
+        var parts = buf.split('\n'); buf = parts.pop(); parts.forEach(readLine); }
+      if (buf) readLine(buf);
+    } else if (r.text) { (await r.text()).split('\n').forEach(readLine); }
+    return out.trim();
+  },
+  interrupt: function () { if (cloudAbort) { try { cloudAbort.abort(); } catch (e) {} cloudAbort = null; } }
+};
 
 /* ---------------- local-server engine (Ollama on the drive) ---------------- */
 /* A website cannot read a plugged-in USB drive directly — the browser
@@ -203,7 +249,7 @@ function engineReady() {
 var OLLAMA_DEFAULT_URL = 'http://localhost:11434';
 var LS_OLLAMA_URL = 'debate-arena-ollama-url';
 var LS_OLLAMA_MODEL = 'debate-arena-ollama-model';
-var activeEngine = 'browser'; // 'browser' (WebLLM) | 'ollama' (local server)
+var activeEngine = 'cloud'; // 'cloud' (Groq via Supabase) | 'browser' (WebLLM) | 'ollama' (local server)
 var ollamaUrl = OLLAMA_DEFAULT_URL;
 var ollamaModel = 'qwen2.5:7b';
 var ollamaModels = [];
@@ -314,10 +360,11 @@ async function connectOllama() {
   return ollamaModels;
 }
 function setEngine(kind) {
-  activeEngine = (kind === 'ollama') ? 'ollama' : 'browser';
-  var bb = $('#engineBrowserBtn'), ob = $('#engineOllamaBtn');
+  activeEngine = (kind === 'ollama' || kind === 'cloud') ? kind : 'browser';
+  var bb = $('#engineBrowserBtn'), ob = $('#engineOllamaBtn'), cb = $('#engineCloudBtn');
   if (bb) bb.classList.toggle('active', activeEngine === 'browser');
   if (ob) ob.classList.toggle('active', activeEngine === 'ollama');
+  if (cb) cb.classList.toggle('active', activeEngine === 'cloud');
   var panel = $('#ollamaPanel');
   if (panel) panel.hidden = activeEngine !== 'ollama';
   updateStartButton();
@@ -332,7 +379,7 @@ async function autoDetectOllama() {
   fillOllamaModels(names);
   if (names.length) {
     setOllamaStatus('Found your local server — ' + names.length + ' model' + (names.length === 1 ? '' : 's') + ', debating with ' + ollamaModel + '.', true);
-    setEngine('ollama');
+    if (activeEngine !== 'cloud') setEngine('ollama');
   } else {
     setOllamaStatus('Server is up but has no models yet. Pull one: ollama pull qwen2.5:7b', false);
   }
@@ -752,6 +799,8 @@ function init() {
   } catch (e) {}
   var urlInput = $('#ollamaUrl');
   if (urlInput) urlInput.value = ollamaUrl;
+  var engineCloudBtn = $('#engineCloudBtn');
+  if (engineCloudBtn) engineCloudBtn.addEventListener('click', function () { setEngine('cloud'); });
   var engineBrowserBtn = $('#engineBrowserBtn');
   if (engineBrowserBtn) engineBrowserBtn.addEventListener('click', function () { setEngine('browser'); });
   var engineOllamaBtn = $('#engineOllamaBtn');
@@ -765,6 +814,7 @@ function init() {
     setOllamaStatus('Debating with ' + ollamaModel + '.', true);
   });
   restoreState();
+  setEngine(activeEngine);
   updateStartButton();
   updateControlButtons();
   autoDetectOllama();

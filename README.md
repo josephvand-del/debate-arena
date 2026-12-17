@@ -162,3 +162,16 @@ resume, question injection, and transcript fetching.
 - Retrieval-backed fact-checking: each claim looked up live, sources scored
   on primary/secondary, bias, recency, and whether they support the claim.
 - Piper voices, per-avatar voice picker, shareable debate links.
+
+## v3 — cloud engine (Groq free tier via Supabase)
+
+Default engine. A Supabase Edge Function (`supabase/functions/debate/index.ts`)
+relays debate turns to Groq's free tier; the `GROQ_API_KEY` lives only in
+Supabase Edge Function Secrets, never in this repo or the page. Models, best
+first, falling through on free-cap 429s: `openai/gpt-oss-120b`,
+`qwen/qwen3.8-27b`, `openai/gpt-oss-20b`. Per-IP rate limit 60/min and an
+800-token cap per turn protect the free quota. Deploy: Supabase Dashboard →
+Edge Functions → Deploy a new function → Via Editor → name `debate` → paste
+the file → Deploy (Verify JWT off; the page sends the public publishable key).
+Browser (WebLLM) and local-server (Ollama) engines remain as fallbacks.
+Tests: `node test-v3.mjs`.
