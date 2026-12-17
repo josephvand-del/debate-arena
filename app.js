@@ -35,7 +35,11 @@ var PERSONAS = {
       'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
-      'If the fact-checker graded your last source poorly, concede it in one clause and bring a stronger source.',
+      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. ' +
+      'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
+      'Write 2-3 short paragraphs separated by a blank line. ' +
+      'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
+      'If the fact-checker flagged your last source, do not repeat it and do not surrender the point — replace it with a stronger, real source and keep arguing your side.',
     pitch: 0.8, rate: 1.0
   },
   right: {
@@ -47,7 +51,11 @@ var PERSONAS = {
       'Keep each turn to 3-5 short sentences. Address the other debater\'s last point before adding your own. ' +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
-      'If the fact-checker graded your last source poorly, concede it in one clause and bring a stronger source.',
+      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. ' +
+      'Open by directly rebutting the other debater\'s last argument by name, then make your own case, then close with why your side\'s policy is better. ' +
+      'Write 2-3 short paragraphs separated by a blank line. ' +
+      'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
+      'If the fact-checker flagged your last source, do not repeat it and do not surrender the point — replace it with a stronger, real source and keep arguing your side.',
     pitch: 1.25, rate: 1.0
   },
   middle: {
@@ -95,6 +103,13 @@ var speakTimer = null;
 
 /* ---------------- tiny utils ---------------- */
 function $(sel) { return document.querySelector(sel); }
+function richText(s) {
+  var out = esc(s);
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  out = out.replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  return out;
+}
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -422,7 +437,7 @@ function addBubble(entry) {
   if (empty) empty.remove();
   var div = document.createElement('div');
   div.className = 'bubble ' + entry.speaker;
-  div.innerHTML = '<span class="who">' + esc(PERSONAS[entry.speaker] ? PERSONAS[entry.speaker].label : entry.speaker) + '</span>' + esc(entry.text);
+  div.innerHTML = '<span class="who">' + esc(PERSONAS[entry.speaker] ? PERSONAS[entry.speaker].label : entry.speaker) + '</span>' + richText(entry.text);
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
   saveState();
@@ -458,7 +473,7 @@ async function speakTurn(speaker) {
       temperature: 0.7, maxTokens: 800,
       onToken: function (partial) {
         if (div) {
-          div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + esc(partial);
+          div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(partial);
           if (box) box.scrollTop = box.scrollHeight;
         }
       }
@@ -472,7 +487,7 @@ async function speakTurn(speaker) {
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
   if (div) {
     div.classList.remove('streaming');
-    div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + esc(text);
+    div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(text);
   }
   if (!text) text = '[No answer came back — tap Next to continue, or Stop and restart the debate.]';
   debate.transcript.push({ speaker: speaker, text: text });
@@ -503,7 +518,7 @@ async function auditTurn(speaker) {
   try {
     if (activeEngine === 'cloud' && !(typeof window !== 'undefined' && window.__mockEngine)) {
       text = await cloudFactCheck(speaker, last.text, function (partial) {
-        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(partial);
+        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(partial);
       });
     } else {
     text = await chatComplete(PERSONAS.middle.system, [
@@ -511,7 +526,7 @@ async function auditTurn(speaker) {
     ], {
       temperature: 0.2, maxTokens: 800,
       onToken: function (partial) {
-        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(partial);
+        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(partial);
       }
     });
     }
@@ -521,7 +536,7 @@ async function auditTurn(speaker) {
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
   if (div) {
     div.classList.remove('streaming');
-    div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + esc(text);
+    div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(text);
   }
   debate.transcript.push({ speaker: 'middle', text: text });
   saveState();
@@ -779,7 +794,7 @@ function restoreState() {
   debate.transcript.forEach(function (e) {
     var div = document.createElement('div');
     div.className = 'bubble ' + e.speaker;
-    div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + esc(e.text);
+    div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + richText(e.text);
     box.appendChild(div);
   });
   var input = $('#topicInput');
@@ -1003,13 +1018,31 @@ async function loadChatList() {
     var rows = await r.json();
     list.innerHTML = '';
     (Array.isArray(rows) ? rows : []).forEach(function (row) {
+      var wrap = document.createElement('div');
+      wrap.className = 'chat-row';
       var b = document.createElement('button');
       b.className = 'chat-item' + (row.id === debate.chatId ? ' active' : '');
       b.textContent = row.title || 'Untitled debate';
       b.addEventListener('click', function () { openChat(row.id); });
-      list.appendChild(b);
+      var x = document.createElement('button');
+      x.className = 'chat-delete';
+      x.textContent = '\u00d7';
+      x.title = 'Delete this saved debate';
+      x.addEventListener('click', function (ev) { ev.stopPropagation(); deleteChat(row.id, row.title); });
+      wrap.appendChild(b);
+      wrap.appendChild(x);
+      list.appendChild(wrap);
     });
     if (!rows || !rows.length) list.innerHTML = '<p class="note">No saved debates yet.</p>';
+  } catch (e) {}
+}
+async function deleteChat(id, title) {
+  if (!authSession) return;
+  if (typeof confirm !== 'undefined' && !confirm('Delete saved debate "' + (title || 'Untitled') + '"?')) return;
+  try {
+    await fetch(SB_URL + '/rest/v1/debate_chats?id=eq.' + id, { method: 'DELETE', headers: authHeaders() });
+    if (debate.chatId === id) debate.chatId = null;
+    loadChatList();
   } catch (e) {}
 }
 async function openChat(id) {
@@ -1030,7 +1063,7 @@ async function openChat(id) {
       debate.transcript.forEach(function (e) {
         var div = document.createElement('div');
         div.className = 'bubble ' + e.speaker;
-        div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + esc(e.text);
+        div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + richText(e.text);
         box.appendChild(div);
       });
     }

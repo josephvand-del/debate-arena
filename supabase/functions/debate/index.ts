@@ -149,13 +149,28 @@ Deno.serve(async (req: Request) => {
     const evidence = hitsFound.length
       ? hitsFound.map((h, i) => `[${i + 1}] ${h.title} (${h.url})\n${h.snippet}`).join("\n\n")
       : "(no web results found)";
-    return groqStream(key, [
+    const links = hitsFound.length
+      ? "\n\nSources checked:\n" + hitsFound.map((h, i) => `[${i + 1}] [${h.title}](${h.url})`).join("\n")
+      : "";
+    const resp = await groqStream(key, [
       { role: "system", content: AUDITOR },
       {
         role: "user",
         content: `Audit this statement from the ${String(body.speaker || "debater")} debater on the topic "${topic}".\n\nSTATEMENT:\n${statement}\n\nWEB SEARCH RESULTS:\n${evidence}`,
       },
     ], 0.2, 600);
+    if (!links || !resp.body || !(resp.headers.get("content-type") || "").includes("text/event-stream")) return resp;
+    const enc = new TextEncoder();
+    const tail = enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: links } }] })}\n\n`);
+    const stream = new ReadableStream({
+      async start(controller) {
+        const reader = resp.body!.getReader();
+        while (true) { const { done, value } = await reader.read(); if (done) break; controller.enqueue(value); }
+        controller.enqueue(tail);
+        controller.close();
+      },
+    });
+    return new Response(stream, { headers: resp.headers });
   }
 
   const messages = Array.isArray(body.messages) ? body.messages : [];
