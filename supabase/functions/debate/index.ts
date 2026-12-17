@@ -76,8 +76,8 @@ async function groqDraft(key: string, messages: unknown[], temperature: number, 
 async function ensembleStream(key: string, messages: unknown[], temperature: number, maxTokens: number): Promise<Response> {
   if (!Deno.env.get("GEMINI_API_KEY")) return groqStream(key, messages, temperature, maxTokens);
   const draft = await Promise.race([
-    groqDraft(key, messages, temperature, Math.min(maxTokens, 400)),
-    new Promise<string>((resolve) => setTimeout(() => resolve(""), 12000)),
+    groqDraft(key, messages, temperature, maxTokens),
+    new Promise<string>((resolve) => setTimeout(() => resolve(""), 30000)),
   ]);
   const finalMessages = draft
     ? [...messages, { role: "user", content: `A first draft was written by another model:\n\n${draft}\n\nWrite the FINAL version yourself: keep what is strong, fix weak logic, strawmen, repetition, and any citation not copied exactly from the verified sources. Follow every instruction above exactly. Output only the final version.` }]
