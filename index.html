@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Debate Arena — three local AIs debate</title>
-<link rel="stylesheet" href="styles.css?v=26">
+<link rel="stylesheet" href="styles.css?v=27">
 </head>
 <body>
 <div id="authGate" class="auth-gate" hidden>
@@ -80,6 +80,9 @@
   <label class="voice-toggle"><input type="checkbox" id="voiceToggle"> Read aloud</label>
   <label class="rounds">Rounds <select id="roundsSelect"><option value="1">1</option><option value="3">3</option><option value="5" selected>5</option><option value="10">10</option><option value="50">No limit</option></select></label>
   <label class="rounds">Points at a time <select id="pointsSelect"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option></select></label>
+  <button id="judgeBtn" class="btn" disabled title="Blind panel votes on the finished debate (sides anonymized)">&#9878; Judge debate</button>
+  <label class="rounds">Judges <select id="judgesSelect"><option value="7">7</option><option value="15">15</option><option value="30" selected>30</option></select></label>
+  <span class="note" id="judgeNote">30 judges = 30 extra AI calls (existing keys)</span>
 </section>
 
 <main class="transcript" id="transcript">
@@ -92,8 +95,8 @@
   <button id="pauseBtn" class="btn" disabled title="Pause the auto-run">&#9208; Pause</button><button id="stopBtn" class="btn" disabled title="Stop the debate">&#9632; Stop</button>
 </section>
 
-<p class="fineprint">Cloud engine: Groq drafts, Gemini writes the final. Debaters may only cite verified sources handed to them before speaking, with real links. The fact-checker searches the web per claim and grades Supported / Contradicted / Unverified. Browser and local-server engines are fallbacks without live grounding.</p>
+<p class="fineprint">Cloud engine: Groq drafts, Gemini writes the final. Debaters may only cite verified sources handed to them before speaking, with real links. The fact-checker searches the web per claim and grades Supported / Contradicted / Unverified. Browser and local-server engines are fallbacks without live grounding. After a cloud debate, a blind panel of AI judges (sides anonymized as Debater A/B) votes on evidence, rebuttal, honesty, and clarity.</p>
 
-<script src="app.js?v=26"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>

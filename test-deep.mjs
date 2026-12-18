@@ -238,5 +238,109 @@ check('prefetch during audit + quota logged', src.includes("prefetchEvidence('ri
 check('export has header+sources section', src.includes('## Sources cited') && src.includes('# Debate Arena transcript'));
 check('mobile readability css', readFileSync(new URL('./styles.css', import.meta.url),'utf8').includes('overflow-wrap: anywhere'));
 
+
+// ---- round 7: blind judge panel (30 personas, no new keys) + DEI fixes ----
+{
+  const judgeDefs = (relay.match(/\{ persona: "/g) || []).length;
+  check('30 judge personas in relay', judgeDefs === 30, judgeDefs);
+  check('judge diversity axes present', ['Evidence auditor','Farmer and rancher','Military veteran','Small-business owner','College student','Retiree on a fixed income','Liberty-first voter','Equality-first voter','Tradition-minded parent','Tech founder','Statistician','Skeptical swing voter'].every(n => relay.includes(n)));
+  check('judges reuse existing keys only', relay.includes('mode === "judge"') && !/JUDGE_API_KEY|OPENAI_API_KEY|ANTHROPIC/.test(relay) &&
+    relay.includes('groqComplete') && relay.includes('geminiComplete'));
+  check('judge concurrency cap ~6', relay.includes('Math.min(6, panel.length)') && relay.includes('Concurrency cap'));
+  check('panel sizes 7/15/30 default 30 relay', relay.includes('[7, 15, 30].includes') && relay.includes(': 30;'));
+  check('partial panel dropped, min 3', relay.includes('judges.length < 3'));
+  check('judge timeouts 45s', (relay.match(/, 45000\)/g) || []).length >= 4);
+  check('ui judge button + selector 7/15/30 default 30', indexHtml.includes('id="judgeBtn"') && indexHtml.includes('id="judgesSelect"') &&
+    indexHtml.includes('<option value="30" selected>30</option>') && indexHtml.includes('30 judges = 30 extra AI calls'));
+  check('cache-bust v27', indexHtml.includes('app.js?v=27'));
+}
+// blind transcript: no side/party labels, A/B shuffled mapping, audits kept
+{
+  DA.debate.topic = 'should progressive or conservative DEI policy win?';
+  DA.debate.transcript = [
+    {speaker:'system', text:'Debate: should progressive or conservative DEI policy win?'},
+    {speaker:'left', text:'Point 1:\n\nProgressive programs help workers, said the Left debater. Democrats support them [Source: Study](https://x.example/1).\n\nSo our policy is to expand them.'},
+    {speaker:'middle', text:'Claim: "Progressive programs help workers"\nVerdict: Supported — study says so [1].\nSource grade: A — peer-reviewed\n\nSources checked:\n[1] Study'},
+    {speaker:'right', text:'[Turn rejected — no verified source found for this point. Continuing to the next speaker.]'},
+    {speaker:'right', text:'Point 1:\n\nConservative merit hiring works better, Republicans argue, right-wing critics add.\n\nSo our policy is to end mandates.'},
+    {speaker:'middle', text:'Claim: "merit hiring works better"\nVerdict: Unverified — no result [1].\nSource grade: D — weak\n\nSources checked:\n[1] Blog'},
+    {speaker:'judge', text:'Blind judge panel verdict — prior verdict must not leak'}
+  ];
+  const blind = DA.buildBlindTranscript({A:'right', B:'left'});
+  check('blind prompt has no Left/Right/progressive/conservative/party labels',
+    !/\b(left|right|progressive|conservative|democrat|republican)\b/i.test(blind.transcript), blind.transcript);
+  check('blind mapping A=right B=left applied', blind.transcript.includes('Debater B:\nPoint 1:') &&
+    blind.transcript.indexOf('Debater A:') > blind.transcript.indexOf('Debater B:'), blind.transcript);
+  check('blind includes fact-check record, drops sources list + prior verdict',
+    blind.transcript.includes('Fact-checker audit of Debater B') && blind.transcript.includes('Verdict: Supported') &&
+    !blind.transcript.includes('Sources checked') && !blind.transcript.includes('prior verdict'));
+  check('rejected turn noted blind + counted', blind.rejected.A === 1 && blind.rejected.B === 0 &&
+    blind.transcript.includes('Debater A lost 1 turn'));
+}
+// tally math + category breakdown + verdict text
+{
+  const mk = (persona, category, winner, a, b) => DA.parseJudgeVote({persona, category, model:'m', winner,
+    scores:{A:{evidence:a,rebuttal:a,honesty:a,clarity:a}, B:{evidence:b,rebuttal:b,honesty:b,clarity:b}}, reason:'because evidence'});
+  const judges = [mk('Evidence auditor','Evidence & logic','A',8,5), mk('Farmer','Everyday life','B',4,7),
+    mk('Lawyer','Profession','A',9,6), mk('Student','Everyday life','TIE',6,6), mk('Bad','Profession','X',9,1)].filter(Boolean);
+  check('invalid judge vote dropped by parser', judges.length === 4);
+  const tally = DA.tallyJudgeVotes(judges);
+  check('tally votes + averages + categories', tally.votes.A===2 && tally.votes.B===1 && tally.votes.TIE===1 &&
+    tally.averages.A.evidence===6.8 && tally.averages.B.overall===6 &&
+    tally.byCategory['Everyday life'].B===1 && tally.byCategory['Profession'].A===1, tally);
+  const text = DA.formatVerdictText({judges, panelSize:30, dropped:26}, {A:'left',B:'right'}, tally, {A:0,B:1});
+  check('verdict text: N of 30 honesty, unblinded, breakdown, rejected note',
+    text.includes('4 of 30 judges voted') && text.includes('Left (Debater A) 2 – 1 Right (Debater B)') &&
+    text.includes('Winner: Left') && text.includes('By judge type:') && text.includes('Right lost 1') &&
+    text.includes('Evidence auditor'), text);
+  check('judge JSON defensive parse (relay)', relay.includes('parseJudgeVote') && relay.includes('raw.indexOf("{")'));
+}
+// panel partial failure end-to-end: 30 asked, 24 vote -> verdict saved
+{
+  DA.debate.topic = 'test judging topic';
+  DA.debate.transcript = [
+    {speaker:'left', text:'Point 1:\n\n' + 'Evidence based policy helps working families with real data and outcomes. '.repeat(4) + '[Source: Study](https://x.example/1)\n\nSo our policy is to act.'},
+    {speaker:'middle', text:'Claim: "helps working families"\nVerdict: Supported — yes [1].\nSource grade: B — news'},
+    {speaker:'right', text:'Point 1:\n\n' + 'Markets and liberty produce better outcomes than mandates and bureaucracy. '.repeat(4) + '[Source: Report](https://y.example/2)\n\nSo our policy is to deregulate.'},
+    {speaker:'middle', text:'Claim: "better outcomes"\nVerdict: Unverified — unclear [1].\nSource grade: C — advocacy'}
+  ];
+  DA.debate.judgePanelSize = 30; DA.debate.running = false; DA.debate.judging = false;
+  sandbox.window.__mockEngine = {chat: async()=>'x', interrupt(){}};
+  const origFetch = sandbox.fetch;
+  let judgePayload = null;
+  sandbox.fetch = async (url, opts) => {
+    judgePayload = JSON.parse(opts.body);
+    const judges = Array.from({length:24}, (_,i)=>({persona:'Judge '+(i+1), category: i%2?'Profession':'Everyday life',
+      model:'test-model', winner: i<15?'A':'B',
+      scores:{A:{evidence:8,rebuttal:7,honesty:8,clarity:7},B:{evidence:6,rebuttal:6,honesty:6,clarity:6}},
+      reason:'stronger evidence and rebuttal'}));
+    return { ok:true, status:200, json: async()=>({judges, panelSize:30, dropped:6}) };
+  };
+  const entry = await DA.judgeDebate();
+  sandbox.fetch = origFetch;
+  check('judge payload blind + panelSize 30', judgePayload && judgePayload.mode==='judge' && judgePayload.panelSize===30 &&
+    !/\b(left|right|progressive|conservative)\b/i.test(judgePayload.transcript), judgePayload && judgePayload.transcript.slice(0,200));
+  check('24 of 30 verdict saved into transcript', !!entry && entry.speaker==='judge' &&
+    entry.text.includes('24 of 30 judges voted') && entry.text.includes('15 – 9') &&
+    DA.debate.transcript[DA.debate.transcript.length-1] === entry, entry && entry.text.slice(0,200));
+  check('verdict expandable votes render', (()=>{ const d=makeEl(); DA.renderEntry(d, entry);
+    return d.innerHTML.includes('<details') && d.innerHTML.includes('Individual votes (24 judges)') && d.innerHTML.includes('Judge 1'); })());
+  check('auto-judge after finished cloud debate wired', src.includes("if (activeEngine === 'cloud' && authSession) await judgeDebate();"));
+}
+// DEI fixes: duplicate point, angle-bracket claims, rejected retry
+{
+  const deiLeft = 'Point 1:\n\nDiversity, equity, and inclusion policies are under attack by political leaders who defund programs and cancel grants, but fifty years of research confirms the value that these initiatives add to campuses [Source: Harper 2025](https://eric.example/1).\n\nMore than 50 years of research confirms the educational benefits of diversity, equity, and inclusion policies, programs, and professional roles in higher education [Source: Harper 2025](https://eric.example/1).\n\nSo our policy is to protect university DEI offices.\n\nPoint 2:\n\nPublic polling shows strong enduring backing for these programs [Source: USAPP](https://lse.example/2).\n\nNational polls provide evidence that a majority of Americans endorse diversity policies in workplaces and schools.\n\nSo our policy is to keep the programs.';
+  check('DEI duplicate claim-as-evidence flagged', !!DA.duplicatePointIssue(deiLeft), DA.duplicatePointIssue(deiLeft));
+  const sameSource = 'Point 1:\n\nInclusion initiatives generate immense organizational benefits for companies and workers everywhere today [Source: Despite the haters](https://wiley.example/1).\n\nA peer-reviewed study confirms empirical research documenting benefits of inclusion work within organizations.\n\nSo our policy is to expand programs.\n\nPoint 2:\n\nResistance is a predictable reaction to necessary progress rather than proof frameworks fail in practice [Source: Despite the haters](https://wiley.example/1).\n\nResearch notes long-term effectiveness of representation programs despite historical backlash from opponents.\n\nSo our policy is to protect offices.';
+  check('same source for both points flagged', (DA.duplicatePointIssue(sameSource)||'').includes('same source'), DA.duplicatePointIssue(sameSource));
+  const distinct = 'Point 1:\n\nHigher racial diversity in business schools is linked to higher graduate salaries in labor markets [Source: Nature](https://nature.example/1).\n\nSalary data show diversity associated with learning and economic benefits for graduates entering firms.\n\nSo our policy is to protect diversity programs.\n\nPoint 2:\n\nHealthcare interventions increased workforce diversity across hospitals in a systematic review of trials [Source: JAMA](https://jama.example/2).\n\nForty-three studies with fifteen thousand individuals found interventions successful and perceived beneficial.\n\nSo our policy is to expand healthcare programs.';
+  check('distinct points/sources pass duplicate check', DA.duplicatePointIssue(distinct) === null, DA.duplicatePointIssue(distinct));
+  const bracketAudit = DA.cleanAudit('Claim: <diversity requirements have been criticized as unrelated to job functions>\nVerdict: Supported — abstract notes it [1].\nSource grade: A — peer-reviewed\n\nSources checked:\n[1] T',
+    'diversity requirements have been criticized as unrelated to job functions and political');
+  check('auditor angle-bracket claim normalized to quoted', bracketAudit.includes('Claim: "diversity requirements') && !bracketAudit.includes('Claim: <'), bracketAudit);
+  check('rejected speaker extra fresh-evidence retry', src.includes('attempt < 4') && src.includes('fetchEvidence(speaker, attempt === 1 ? true : 2)') &&
+    src.includes('last-chance retry'));
+}
+
 console.log(failures.length?'\nFAILURES: '+failures.join(', '):'\nALL PASS');
 process.exit(failures.length?1:0);

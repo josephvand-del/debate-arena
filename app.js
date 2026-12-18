@@ -74,6 +74,11 @@ var PERSONAS = {
       'mark it Supported, Contradicted, or Unverified (search found nothing decisive), and cite the result number like [1] with its source name. ' +
       'Never claim a search result says something it does not. If no search results were provided, grade citations only and mark claims unverified. Be terse.',
     pitch: 1.0, rate: 0.95
+  },
+  judge: {
+    label: 'Judge Panel',
+    system: '',
+    pitch: 1.0, rate: 1.0
   }
 };
 
@@ -98,6 +103,8 @@ var debate = {
   waitingNext: false,   // true after an audit: other side waits for the arrow
   nextResolve: null,
   chatId: null,         // Supabase debate_chats row id, when signed in
+  judgePanelSize: 30,   // blind judges per verdict (7/15/30)
+  judging: false,
   runId: 0                 // incremented per debate; stale turns bail out
 };
 var voiceOn = false;
@@ -171,6 +178,7 @@ function cleanAudit(text, statement) {
   var ci = t.search(/Claim:/);
   if (ci > 0) t = t.slice(ci);
   t = t.split(/\n\s*(Context and Nuance|Context|Nuance|Summary|Overall)[:\n]/i)[0];
+  t = t.replace(/^Claim:\s*<([^>\n]+)>/gm, 'Claim: "$1"'); // DEI transcript: <claim> brackets
   t = t.replace(/^\s*-{3,}\s*$/gm, '')
        .replace(/^#{1,6}\s*/gm, '')
        .replace(/^Claim\s+\d+\s*:\s*/gm, 'Claim: ')
@@ -257,6 +265,42 @@ function filterAuditClaims(audit, statement) {
     kept.push(b);
   });
   return (kept.join('\n\n') + sources).trim();
+}
+/* Duplicate point within ONE turn: same source cited for multiple points,
+   two points that are the same argument, or the evidence paragraph merely
+   restating the claim paragraph (DEI opening: "fifty years of research
+   confirms..." then the same sentence again as "evidence"). */
+function duplicatePointIssue(text) {
+  var t = String(text || '');
+  var parts = t.split(/(?:^|\n)\s*(?:\*\*)?Point\s+\d+\s*[:.]/).slice(1);
+  if (!parts.length) parts = [t];
+  var seenUrls = {};
+  for (var i = 0; i < parts.length; i++) {
+    var urls = [];
+    parts[i].replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { urls.push(u); return m; });
+    for (var k = 0; k < urls.length; k++) {
+      if (seenUrls[urls[k]] !== undefined && seenUrls[urls[k]] !== i) return 'same source cited for multiple points — each point needs its own evidence';
+      seenUrls[urls[k]] = i;
+    }
+  }
+  var sets = parts.map(function (part) { return contentWordSet(part); });
+  for (var a = 0; a < sets.length; a++) for (var b = a + 1; b < sets.length; b++) {
+    var ka = Object.keys(sets[a]), kb = Object.keys(sets[b]);
+    if (ka.length < 12 || kb.length < 12) continue;
+    var shared = ka.filter(function (w) { return sets[b][w]; }).length;
+    if (shared / Math.min(ka.length, kb.length) > 0.5) return 'two points are the same argument restated — make each point a different claim with different evidence';
+  }
+  for (var q = 0; q < parts.length; q++) {
+    var paras = parts[q].split(/\n\s*\n/).filter(function (x) { return x.trim().length > 40; });
+    if (paras.length < 2) continue;
+    var claimSet = contentWordSet(paras[0]);
+    var evSet = contentWordSet(paras[1]);
+    var ck = Object.keys(claimSet), ek = Object.keys(evSet);
+    if (ck.length < 8 || ek.length < 8) continue;
+    var sh = ck.filter(function (w) { return evSet[w]; }).length;
+    if (sh / Math.min(ck.length, ek.length) > 0.45) return 'evidence paragraph restates the claim instead of proving it — cite a specific finding, number, or result from the source';
+  }
+  return null;
 }
 function unsupportedNumbers(text, evidence) {
   var ev = String(evidence||'').replace(/,/g,'');
@@ -350,9 +394,11 @@ function stanceViolations(text, speaker) {
 function quotaEstimate() {
   var st = debate.stats || {};
   var turns = st.turns || 0, audits = st.audits || 0, evidence = st.evidenceSearches || 0;
+  var judgeCalls = st.judgeCalls || 0;
   return 'Usage this debate (estimate): ' + turns + ' debater turns (Groq draft + Gemini final each), ' +
     audits + ' fact-checks (Gemini + 1 Groq claim-extract each), ' + evidence +
-    ' evidence searches (Exa+Tavily+OpenAlex+Semantic Scholar per search).';
+    ' evidence searches (Exa+Tavily+OpenAlex+Semantic Scholar per search)' +
+    (judgeCalls ? ', ' + judgeCalls + ' blind-judge calls' : '') + '.';
 }
 function trimText(s, n) {
   s = String(s || '');
@@ -697,7 +743,7 @@ function buildHistoryMessages(speaker, limit) {
   if (debate.sourceContext) head += ' Source material for this debate: ' + debate.sourceContext;
   if (debate.pendingQuestion) head += ' The audience asks: "' + debate.pendingQuestion + '" — address it first, then continue your argument.';
   msgs.push({ role: 'user', content: head });
-  var recent = debate.transcript.filter(function (e) { return e.speaker !== 'system'; }).slice(-(limit || 8));
+  var recent = debate.transcript.filter(function (e) { return e.speaker !== 'system' && e.speaker !== 'judge'; }).slice(-(limit || 8));
   recent.forEach(function (e) {
     var role = (e.speaker === speaker) ? 'assistant' : 'user';
     var clean = String(e.text).split('Sources checked:')[0].trim();
@@ -713,7 +759,7 @@ function addBubble(entry) {
   if (empty) empty.remove();
   var div = document.createElement('div');
   div.className = 'bubble ' + entry.speaker;
-  div.innerHTML = '<span class="who">' + esc(PERSONAS[entry.speaker] ? PERSONAS[entry.speaker].label : entry.speaker) + '</span>' + richText(entry.text);
+  renderEntry(div, entry);
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
   saveState();
@@ -762,7 +808,9 @@ async function fetchEvidence(speaker, variant, internalPrefetch) {
   // (labor, environment, tax, markets...) instead of re-finding round 1.
   var angle = debate.round >= 2 ? EVIDENCE_ANGLES[(debate.round - 2) % EVIDENCE_ANGLES.length] : '';
   var primaryTerms = 'official data statistics filing report';
-  var q = variant
+  var q = variant === 2
+    ? (cleanTopic + ' peer reviewed study meta analysis systematic review data ' + sideTerms).replace(/\s+/g, ' ').slice(0, 200)
+    : variant
     ? (cleanTopic + ' ' + sideTerms + ' ' + angle + ' study findings ' + primaryTerms).replace(/\s+/g, ' ').slice(0, 200)
     : (cleanTopic + ' research data evidence ' + sideTerms + ' ' + angle + ' ' + primaryTerms + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '').slice(0, 50)).replace(/\s+/g, ' ').slice(0, 200);
   var usedUrls = [];
@@ -892,7 +940,7 @@ async function speakTurn(speaker) {
   var priorArgs = argumentsAlreadyMade();
   var term = loadedTerm(debate.topic);
   var askedAtStart = debate.pendingQuestion;
-  for (var attempt = 0; attempt < 3; attempt++) {
+  for (var attempt = 0; attempt < 4; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
     if (evidence) hist.push({ role: 'user', content: evidence });
@@ -941,12 +989,17 @@ async function speakTurn(speaker) {
   var stanceBad = stanceViolations(text, speaker);
   if (stanceBad.length) reasons.push('citing the other side\'s advocacy source against yourself: ' + stanceBad.join(', ') + ' — drop it, or frame it explicitly as "even their own source admits..."');
   if (isOpening && term && !definesTerm(text, term)) reasons.push('define "' + term + '" for your side in the first paragraph: By "' + term + '" I mean ...');
+  var dupIssue = duplicatePointIssue(text);
+  if (dupIssue) reasons.push(dupIssue);
   lastReasons = reasons.join('; ');
   if (!reasons.length) break;
-  if (attempt < 2 && div) setBubbleThinking(div, speaker, 'retrying — fixing: ' + lastReasons.slice(0, 80));
-  if (attempt === 1 && activeEngine === 'cloud') {
+  if (attempt < 3 && div) setBubbleThinking(div, speaker, 'retrying — fixing: ' + lastReasons.slice(0, 80));
+  if ((attempt === 1 || attempt === 2) && activeEngine === 'cloud') {
+    // Fresh evidence before the next attempt — attempt 2's refetch is the
+    // last-chance retry that keeps a rejected speaker from being skipped
+    // (and the other side speaking twice in a row).
     var ev2 = null;
-    try { ev2 = await fetchEvidence(speaker, true); } catch (e) {}
+    try { ev2 = await fetchEvidence(speaker, attempt === 1 ? true : 2); } catch (e) {}
     if (ev2 && ev2.indexOf('none found') === -1) { evidence = ev2; noEvidence = false; }
   }
   }
@@ -1084,6 +1137,7 @@ async function debateLoop() {
   if (debate.running && !debate.stopping) {
     debate.running = false;
     addBubble({ speaker: 'system', text: 'Debate finished after ' + debate.round + ' round' + (debate.round === 1 ? '' : 's') + '. Enter a new topic, ask a question, or Continue debate for more rounds. ' + quotaEstimate() });
+    if (activeEngine === 'cloud' && authSession) await judgeDebate();
   }
   setActiveAvatar(null);
   updateControlButtons();
@@ -1229,6 +1283,8 @@ function updateControlButtons() {
     p.innerHTML = debate.paused ? '&#9654; Resume' : '&#9208; Pause';
   }
   if (s) s.disabled = !debate.running;
+  var jb = $('#judgeBtn');
+  if (jb) jb.disabled = debate.running || debate.judging || !hasJudgableDebate();
   var n = $('#nextBtn');
   if (n) {
     n.disabled = !debate.waitingNext;
@@ -1303,6 +1359,219 @@ async function fetchYouTubeContext(videoId) {
   return out;
 }
 
+
+/* ---------------- blind judge panel (round 7) ----------------
+   ~30 diverse AI judges vote AFTER the exchange. No new API keys: the
+   relay rotates existing Groq/Gemini models x personas x temperatures.
+   Sides are anonymized Debater A/B (shuffled per debate) and every
+   party/side label is scrubbed before anything leaves this page. */
+function scrubBlindLabels(text) {
+  return String(text || '')
+    .replace(/\bprogressives?\b/gi, 'one-side')
+    .replace(/\bconservatives?\b/gi, 'other-side')
+    .replace(/\bdemocrats?\b/gi, 'Party-One').replace(/\bdemocratic\b/gi, 'Party-One')
+    .replace(/\brepublicans?\b/gi, 'Party-Two')
+    .replace(/\bleft-wing\b/gi, 'one-side').replace(/\bright-wing\b/gi, 'other-side')
+    .replace(/\bLeft\b/g, '[side]').replace(/\bRight\b/g, '[side]')
+    .replace(/\bleftist\b/gi, 'one-side').replace(/\brightist\b/gi, 'other-side');
+}
+function buildBlindTranscript(mapping) {
+  var letterOf = {};
+  letterOf[mapping.A] = 'A'; letterOf[mapping.B] = 'B';
+  var lines = ['Topic: ' + scrubBlindLabels(debate.topic), ''];
+  var lastLetter = null;
+  var rejected = { A: 0, B: 0 };
+  debate.transcript.forEach(function (e) {
+    if (e.speaker === 'left' || e.speaker === 'right') {
+      var letter = letterOf[e.speaker];
+      lastLetter = letter;
+      if (e.text.charAt(0) === '[') {
+        rejected[letter] += 1;
+        lines.push('[Debater ' + letter + ' turn rejected/lost: no verified source — that side lost that turn.]', '');
+      } else {
+        lines.push('Debater ' + letter + ':', scrubBlindLabels(e.text), '');
+      }
+    } else if (e.speaker === 'middle') {
+      var audit = String(e.text).split('Sources checked:')[0].split('\n')
+        .filter(function (l) { return /^(Claim:|Verdict:|Source grade:)/.test(l.trim()); }).join('\n');
+      if (audit) lines.push('Fact-checker audit of Debater ' + (lastLetter || '?') + ':', scrubBlindLabels(audit), '');
+    } else if (e.speaker === 'user') {
+      lines.push('Audience question: ' + scrubBlindLabels(e.text), '');
+    }
+    // system + prior judge verdicts never reach the panel
+  });
+  if (rejected.A || rejected.B) {
+    lines.push('NOTE: Debater A lost ' + rejected.A + ' turn(s) to rejection; Debater B lost ' + rejected.B + ' turn(s). Count a lost turn against that side.');
+  }
+  var out = lines.join('\n');
+  if (out.length > 28000) out = out.slice(0, 28000) + '\n[transcript truncated for judging]';
+  return { transcript: out, rejected: rejected };
+}
+function parseJudgeVote(v) {
+  if (!v || typeof v !== 'object') return null;
+  var winner = String(v.winner || '').trim().toUpperCase();
+  if (['A', 'B', 'TIE'].indexOf(winner) === -1) return null;
+  function side(x) {
+    x = x || {};
+    function c(n) { n = Number(n); return isFinite(n) ? Math.min(10, Math.max(1, Math.round(n * 10) / 10)) : 0; }
+    return { evidence: c(x.evidence), rebuttal: c(x.rebuttal), honesty: c(x.honesty), clarity: c(x.clarity) };
+  }
+  var scores = { A: side(v.scores && v.scores.A), B: side(v.scores && v.scores.B) };
+  if (!scores.A.evidence || !scores.B.evidence) return null;
+  return { persona: String(v.persona || 'Judge'), category: String(v.category || 'Judge'),
+    model: String(v.model || ''), winner: winner, scores: scores,
+    reason: String(v.reason || '').replace(/\s+/g, ' ').slice(0, 300) };
+}
+function tallyJudgeVotes(judges) {
+  var votes = { A: 0, B: 0, TIE: 0 };
+  var sums = { A: { evidence: 0, rebuttal: 0, honesty: 0, clarity: 0 }, B: { evidence: 0, rebuttal: 0, honesty: 0, clarity: 0 } };
+  var byCategory = {};
+  judges.forEach(function (j) {
+    votes[j.winner] += 1;
+    ['A', 'B'].forEach(function (L) {
+      ['evidence', 'rebuttal', 'honesty', 'clarity'].forEach(function (k) { sums[L][k] += j.scores[L][k]; });
+    });
+    var cat = byCategory[j.category] = byCategory[j.category] || { A: 0, B: 0, TIE: 0, total: 0 };
+    cat[j.winner] += 1; cat.total += 1;
+  });
+  var n = Math.max(1, judges.length);
+  var averages = { A: {}, B: {} };
+  ['A', 'B'].forEach(function (L) {
+    ['evidence', 'rebuttal', 'honesty', 'clarity'].forEach(function (k) {
+      averages[L][k] = Math.round((sums[L][k] / n) * 10) / 10;
+    });
+    averages[L].overall = Math.round((averages[L].evidence + averages[L].rebuttal + averages[L].honesty + averages[L].clarity) / 4 * 10) / 10;
+  });
+  return { votes: votes, averages: averages, byCategory: byCategory, total: judges.length };
+}
+function sideName(mapping, letter) { return PERSONAS[mapping[letter]].label; }
+function formatVerdictText(result, mapping, tally, rejected) {
+  var aName = sideName(mapping, 'A'), bName = sideName(mapping, 'B');
+  var winner = tally.votes.A > tally.votes.B ? aName : tally.votes.B > tally.votes.A ? bName : 'Tie';
+  var lines = [
+    'Blind judge panel verdict — ' + tally.total + ' of ' + result.panelSize + ' judges voted' +
+      (result.dropped ? ' (' + result.dropped + ' dropped: timeout/rate-limit/unparseable)' : ''),
+    'Vote: ' + aName + ' (Debater A) ' + tally.votes.A + ' – ' + tally.votes.B + ' ' + bName + ' (Debater B)' +
+      (tally.votes.TIE ? ' · ' + tally.votes.TIE + ' tie' : ''),
+    'Winner: ' + winner,
+    'Blind mapping revealed after voting: Debater A = ' + aName + ', Debater B = ' + bName + '. Judges never saw side/party labels.',
+    '',
+    'Rubric averages (1–10):',
+    '  Evidence:  ' + aName + ' ' + tally.averages.A.evidence + ' vs ' + bName + ' ' + tally.averages.B.evidence,
+    '  Rebuttal:  ' + aName + ' ' + tally.averages.A.rebuttal + ' vs ' + bName + ' ' + tally.averages.B.rebuttal,
+    '  Honesty:   ' + aName + ' ' + tally.averages.A.honesty + ' vs ' + bName + ' ' + tally.averages.B.honesty,
+    '  Clarity:   ' + aName + ' ' + tally.averages.A.clarity + ' vs ' + bName + ' ' + tally.averages.B.clarity,
+    '  Overall:   ' + aName + ' ' + tally.averages.A.overall + ' vs ' + bName + ' ' + tally.averages.B.overall,
+    '',
+    'By judge type:'
+  ];
+  Object.keys(tally.byCategory).forEach(function (cat) {
+    var c = tally.byCategory[cat];
+    lines.push('  ' + cat + ' (' + c.total + '): ' + aName + ' ' + c.A + ' – ' + c.B + ' ' + bName + (c.TIE ? ' · ' + c.TIE + ' tie' : ''));
+  });
+  if (rejected && (rejected.A || rejected.B)) {
+    lines.push('', 'Rejected turns counted: ' + aName + ' lost ' + rejected.A + ', ' + bName + ' lost ' + rejected.B + '.');
+  }
+  lines.push('', 'Individual votes:');
+  result.judges.forEach(function (j) {
+    var voted = j.winner === 'TIE' ? 'Tie' : sideName(mapping, j.winner);
+    lines.push('- ' + j.persona + (j.model ? ' (' + j.model + ')' : '') + ': voted ' + voted +
+      ' — ' + j.reason +
+      ' [A: E' + j.scores.A.evidence + ' R' + j.scores.A.rebuttal + ' H' + j.scores.A.honesty + ' C' + j.scores.A.clarity +
+      ' · B: E' + j.scores.B.evidence + ' R' + j.scores.B.rebuttal + ' H' + j.scores.B.honesty + ' C' + j.scores.B.clarity + ']');
+  });
+  return lines.join('\n');
+}
+function renderEntry(div, entry) {
+  var who = '<span class="who">' + esc(PERSONAS[entry.speaker] ? PERSONAS[entry.speaker].label : entry.speaker) + '</span>';
+  if (entry.speaker !== 'judge' || !entry.verdict || !entry.verdict.judges) {
+    div.innerHTML = who + richText(entry.text);
+    return;
+  }
+  var v = entry.verdict, mapping = v.mapping, tally = v.tally;
+  var aName = sideName(mapping, 'A'), bName = sideName(mapping, 'B');
+  var head = entry.text.split('\nIndividual votes:')[0];
+  var html = who + '<div class="verdict-head">' + esc(head) + '</div>';
+  html += '<details class="verdict-votes"><summary>Individual votes (' + v.judges.length + ' judges)</summary>';
+  v.judges.forEach(function (j) {
+    var voted = j.winner === 'TIE' ? 'Tie' : sideName(mapping, j.winner);
+    html += '<details class="verdict-judge"><summary>' + esc(j.persona) + ' — voted ' + esc(voted) + '</summary>' +
+      '<div>' + esc(j.reason) + '<br><span class="verdict-scores">' + esc(j.category) + (j.model ? ' · ' + esc(j.model) : '') +
+      ' · ' + aName + ': E' + j.scores.A.evidence + ' R' + j.scores.A.rebuttal + ' H' + j.scores.A.honesty + ' C' + j.scores.A.clarity +
+      ' · ' + bName + ': E' + j.scores.B.evidence + ' R' + j.scores.B.rebuttal + ' H' + j.scores.B.honesty + ' C' + j.scores.B.clarity +
+      '</span></div></details>';
+  });
+  html += '</details>';
+  div.innerHTML = html;
+}
+async function cloudJudgePanel(payload, _retried) {
+  var r = await fetchWithTimeout(CLOUD_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY) },
+    body: JSON.stringify(Object.assign({ mode: 'judge' }, payload))
+  }, debateTimeout('judge', 240000), 'Judge panel');
+  if (r && r.status === 401 && !_retried && await refreshSession()) return cloudJudgePanel(payload, true);
+  var j = null;
+  try { j = await r.json(); } catch (e) {}
+  if (r.__clearTimeout) r.__clearTimeout();
+  if (!r || !r.ok) throw new Error((j && j.error) || ('Judge panel server answered ' + (r ? r.status : 'nothing') + '.'));
+  return j;
+}
+function hasJudgableDebate() {
+  var l = debate.transcript.some(function (e) { return e.speaker === 'left' && e.text.charAt(0) !== '['; });
+  var r = debate.transcript.some(function (e) { return e.speaker === 'right' && e.text.charAt(0) !== '['; });
+  return l && r;
+}
+async function judgeDebate() {
+  if (debate.judging || debate.running || !hasJudgableDebate()) return null;
+  if (activeEngine !== 'cloud' || (!authSession && !(typeof window !== 'undefined' && window.__mockEngine))) {
+    addBubble({ speaker: 'system', text: 'Blind judge panel needs the cloud engine and sign-in (judges run through the relay on existing Groq/Gemini keys — no new keys).' });
+    return null;
+  }
+  debate.judging = true;
+  updateControlButtons();
+  var mapping = Math.random() < 0.5 ? { A: 'left', B: 'right' } : { A: 'right', B: 'left' };
+  var blind = buildBlindTranscript(mapping);
+  var panelSize = debate.judgePanelSize || 30;
+  var box = $('#transcript');
+  var div = null;
+  if (box) {
+    div = document.createElement('div');
+    div.className = 'bubble judge streaming thinking-bubble';
+    div.innerHTML = '<span class="who">Judge Panel</span><span class="thinking">' +
+      panelSize + ' blind judges deliberating… (sides anonymized as Debater A/B; ' + panelSize + ' calls)</span>';
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+  debate.stats = debate.stats || {};
+  debate.stats.judgeCalls = (debate.stats.judgeCalls || 0) + panelSize;
+  try {
+    var result = await cloudJudgePanel({ topic: scrubBlindLabels(debate.topic), transcript: blind.transcript, panelSize: panelSize });
+    var judges = (result.judges || []).map(parseJudgeVote).filter(Boolean);
+    if (judges.length < 3) throw new Error('Only ' + judges.length + ' valid judge votes came back (need at least 3).');
+    result = { judges: judges, panelSize: result.panelSize || panelSize,
+      dropped: (result.panelSize || panelSize) - judges.length };
+    var tally = tallyJudgeVotes(judges);
+    var text = formatVerdictText(result, mapping, tally, blind.rejected);
+    if (div && div.remove) div.remove();
+    var entry = { speaker: 'judge', text: text,
+      verdict: { mapping: mapping, judges: judges, panelSize: result.panelSize, dropped: result.dropped, tally: tally, rejected: blind.rejected } };
+    addBubble(entry); // saved into the chat transcript with the debate
+    return entry;
+  } catch (err) {
+    if (div && div.remove) div.remove();
+    addBubble({ speaker: 'system', text: 'Judge panel could not finish: ' + (err && err.message ? err.message : err) + ' — tap Judge debate to retry.' });
+    return null;
+  } finally {
+    debate.judging = false;
+    updateControlButtons();
+  }
+}
+function updateJudgeNote() {
+  var el = $('#judgeNote');
+  if (el) el.textContent = debate.judgePanelSize + ' judges = ' + debate.judgePanelSize + ' extra AI calls (existing keys)';
+}
+
 /* ---------------- persistence (transcript only; the model re-downloads from cache) ---------------- */
 function saveState() {
   queueChatSave();
@@ -1331,7 +1600,7 @@ function restoreState() {
   debate.transcript.forEach(function (e) {
     var div = document.createElement('div');
     div.className = 'bubble ' + e.speaker;
-    div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + richText(e.text);
+    renderEntry(div, e);
     box.appendChild(div);
   });
   var input = $('#topicInput');
@@ -1397,6 +1666,12 @@ function init() {
   if (magicBtn) magicBtn.addEventListener('click', sendMagicLink);
   var revokeBtn = $('#revokeBtn');
   if (revokeBtn) revokeBtn.addEventListener('click', revokeOtherSessions);
+  var judgeBtn = $('#judgeBtn');
+  if (judgeBtn) judgeBtn.addEventListener('click', judgeDebate);
+  var judgesSel = $('#judgesSelect');
+  if (judgesSel) { try { var sj = localStorage.getItem('debate-arena-judges'); if (sj && [7,15,30].indexOf(parseInt(sj,10)) !== -1) { judgesSel.value = sj; debate.judgePanelSize = parseInt(sj,10); } } catch(e) {}
+    judgesSel.addEventListener('change', function () { debate.judgePanelSize = parseInt(judgesSel.value, 10) || 30; try { localStorage.setItem('debate-arena-judges', judgesSel.value); } catch(e) {} updateJudgeNote(); }); }
+  updateJudgeNote();
   var exportBtn = $('#exportBtn');
   if (exportBtn) exportBtn.addEventListener('click', exportDebate);
   var continueBtn = $('#continueBtn');
@@ -1452,7 +1727,10 @@ if (typeof window !== 'undefined') {
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
     askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate, debateLoop: debateLoop, countPoints: countPoints, trimToPoints: trimToPoints, inventedActNames: inventedActNames, unsupportedNumbers: unsupportedNumbers, cleanTurnText: cleanTurnText, stripInventedActs: stripInventedActs, isAgreementOnly: isAgreementOnly, filterAuditClaims: filterAuditClaims, hasTruncatedCitation: hasTruncatedCitation, lastTurnRejected: lastTurnRejected,
-    chatComplete: chatComplete, fetchWithTimeout: fetchWithTimeout, argumentsAlreadyMade: argumentsAlreadyMade, turnOverlap: turnOverlap, loadedTerm: loadedTerm, definesTerm: definesTerm, stanceViolations: stanceViolations, quotaEstimate: quotaEstimate, prefetchEvidence: prefetchEvidence, thinkingLabel: thinkingLabel, setBubbleThinking: setBubbleThinking, cloudEngine: cloudEngine, cloudFactCheck: cloudFactCheck,
+    chatComplete: chatComplete, fetchWithTimeout: fetchWithTimeout, duplicatePointIssue: duplicatePointIssue,
+    scrubBlindLabels: scrubBlindLabels, buildBlindTranscript: buildBlindTranscript, parseJudgeVote: parseJudgeVote,
+    tallyJudgeVotes: tallyJudgeVotes, formatVerdictText: formatVerdictText, judgeDebate: judgeDebate,
+    hasJudgableDebate: hasJudgableDebate, renderEntry: renderEntry, argumentsAlreadyMade: argumentsAlreadyMade, turnOverlap: turnOverlap, loadedTerm: loadedTerm, definesTerm: definesTerm, stanceViolations: stanceViolations, quotaEstimate: quotaEstimate, prefetchEvidence: prefetchEvidence, thinkingLabel: thinkingLabel, setBubbleThinking: setBubbleThinking, cloudEngine: cloudEngine, cloudFactCheck: cloudFactCheck,
     setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },
@@ -1643,11 +1921,12 @@ async function openChat(id) {
       debate.transcript.forEach(function (e) {
         var div = document.createElement('div');
         div.className = 'bubble ' + e.speaker;
-        div.innerHTML = '<span class="who">' + esc(PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + '</span>' + richText(e.text);
+        renderEntry(div, e);
         box.appendChild(div);
       });
     }
     loadChatList();
+    updateControlButtons();
   } catch (e) {}
 }
 /* Fact-check with real web lookups: the Edge Function searches the web for

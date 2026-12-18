@@ -216,3 +216,16 @@ chat + fact-check, save-chat race guard, sign-out server-side + Revoke
 other sessions, Continue debate for reopened chats, auditor single-model
 for consistency, parallel claim searches, junk-domain filter.
 Tests: test-v5.mjs + test-deep.mjs ALL PASS. See DEEP-WORK-LOG.md.
+
+## Blind judge panel (round 7, Dec 17, 2026)
+After a cloud debate finishes (or via **Judge debate** on a saved/finished
+debate), a panel of AI judges votes on the exchange. Sides are anonymized
+as Debater A/B (shuffled per debate, party/side labels scrubbed client-side)
+and fact-check verdicts are included as the evidence record. Panel size
+7/15/30 (default 30): 30 diverse personas (professions, values lenses,
+everyday-life voters) rotating over the existing Groq/Gemini models and
+temperatures — **no new API keys**. Relay caps concurrency at ~6 calls,
+drops failures, and the verdict card shows "N of 30 judges voted", the
+tally, rubric averages (evidence/rebuttal/honesty/clarity), a breakdown by
+judge type, and expandable individual votes. Quota: 30 judges = 30 extra
+calls on the existing keys. See DEEP-WORK-LOG.md round 7.

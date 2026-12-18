@@ -156,3 +156,28 @@ No timeouts anywhere: client cloud chat/fact-check/evidence fetches and relay up
 - Overlap/stance/definition checks heuristic; advocacy stance list finite (unknown outlets pass).
 - Exa contents needs EXA_API_KEY (already set) and counts against Exa quota; paywalled pages (Reuters/Guardian) may return partial text — retrieval improves, not guaranteed.
 - Prefetch wastes one evidence search if debate stopped/paused mid-audit; novelty live behavior unverified until redeploy + ?v=26 run.
+
+# Round 7 (Dec 17, 2026) — blind judge panel: 30 diverse AI judges vote
+## Joseph's idea
+~10 other AIs judge and vote -> updated to 30 diverse personas, results printed after the exchange, panel selector 7/15/30 default 30. NO new API keys: diversity = persona x existing Groq/Gemini model rotation x temperature.
+## Relay (mode:'judge')
+- 30 personas across axes, interleaved so 7/15 subsets stay diverse: profession (evidence auditor, professor, journalist, scientist, economist, historian, engineer, teacher, nurse, lawyer, statistician...), values lens (liberty-first, equality-first, tradition, innovation, ethicist, skeptical swing voter), everyday life (neutral citizen, farmer, veteran, small-business owner, student, retiree, union tradesperson, small-town mayor, urban renter).
+- Models rotate gpt-oss-120b / qwen3.8-27b / gpt-oss-20b / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-2.5-flash; temperatures 0.1-0.5. One cross-provider fallback per judge; modelUsed recorded.
+- Concurrency cap ~6 workers (30 parallel free-tier calls would trip rate limits); 45s timeout per call; failures/unparseable dropped; tally from responders, panel fails only if <3 vote.
+- Each judge scores A and B 1-10 evidence/rebuttal/honesty/clarity, winner A/B/TIE, one-sentence reason; strict JSON, defensive parse (fences/prose tolerated, scores clamped).
+## Client
+- Blind integrity: A/B mapping shuffled per debate; scrubBlindLabels removes Left/Right/progressive/conservative/Democrat/Republican from topic+transcript before sending; fact-check verdicts included as evidence record (sources list stripped); prior verdicts/system excluded; rejected turns counted against that side and noted to panel + verdict.
+- Auto-judges after a finished cloud debate; "Judge debate" button for saved/finished debates; selector 7/15/30 persisted; UI quota note "30 judges = 30 extra AI calls (existing keys)".
+- Verdict card printed after the exchange and saved into the chat transcript: "N of 30 judges voted" honesty, tally, winner, mapping revealed after votes, rubric averages, persona-category breakdown (Evidence & logic / Profession / Everyday life / Values lens), individual votes expandable (<details> per judge with scores+reason+model).
+## DEI transcript fixes
+- Rejected-turn imbalance: speakTurn now 4 attempts; last-chance retry on second fresh-evidence fetch (variant 2: peer-reviewed/meta-analysis query) before rejection/skip.
+- Auditor Claim: <...> angle brackets normalized to quoted claims client-side (verbatim filter then applies) + relay prompt bans brackets.
+- Duplicate point within turn: duplicatePointIssue() — same source for multiple points, two points same argument (>50% overlap), or evidence paragraph restating claim paragraph (>45% overlap, DEI opening) -> retry with reason.
+## Tests
+- node --check OK; test-v5 ALL PASS; test-deep ALL PASS (+25 round-7 checks: 30 personas, axes, no new keys, concurrency cap, blind prompt label-free, mapping, tally/category math, 24-of-30 partial panel end-to-end saved verdict, expandable render, DEI duplicate/bracket/retry cases).
+## Relay
+- YES one redeploy (judge mode + auditor bracket ban), batched with any undeployed earlier relay. Cache-bust ?v=27.
+## Remaining weaknesses / quota honesty
+- 30 judges x full transcript is the biggest quota item in the app (~30 calls, each several thousand input tokens); free-tier daily limits may drop judges on heavy days — dropped count is shown, smaller panel (7/15) is the fallback. Live 30-judge run unverified until redeploy + run.
+- Blind is label-blind, not content-blind: arguments themselves reveal ideology; scrubbing labels/personas is the enforceable guarantee.
+- Duplicate/stance/overlap checks remain heuristic.

@@ -209,3 +209,13 @@ body { max-width: 1120px; padding-left: 252px; }
   .bubble { font-size: 15px; padding: 10px 12px; }
   #transcript { padding: 8px; }
 }
+
+/* round 7: blind judge verdict card */
+.bubble.judge { align-self: center; background: #1c1a2b; border: 1px solid #5a4a8a; max-width: 96%; width: 100%; }
+.verdict-head { white-space: pre-wrap; }
+.verdict-votes { margin-top: 10px; }
+.verdict-votes > summary { cursor: pointer; font-weight: 700; color: var(--accent); }
+.verdict-judge { margin: 6px 0 6px 12px; font-size: 14px; }
+.verdict-judge > summary { cursor: pointer; }
+.verdict-scores { color: var(--muted); font-size: 12px; }
+#judgeNote { margin-top: 0; }
