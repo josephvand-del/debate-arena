@@ -252,7 +252,7 @@ check('mobile readability css', readFileSync(new URL('./styles.css', import.meta
   check('judge timeouts 45s', (relay.match(/, 45000\)/g) || []).length >= 4);
   check('ui judge button + selector 7/15/30 default 30', indexHtml.includes('id="judgeBtn"') && indexHtml.includes('id="judgesSelect"') &&
     indexHtml.includes('<option value="30" selected>30</option>') && indexHtml.includes('30 judges = 30 extra AI calls'));
-  check('cache-bust v27', indexHtml.includes('app.js?v=27'));
+  check('cache-bust v28', indexHtml.includes('app.js?v=28'));
 }
 // blind transcript: no side/party labels, A/B shuffled mapping, audits kept
 {
@@ -340,6 +340,15 @@ check('mobile readability css', readFileSync(new URL('./styles.css', import.meta
   check('auditor angle-bracket claim normalized to quoted', bracketAudit.includes('Claim: "diversity requirements') && !bracketAudit.includes('Claim: <'), bracketAudit);
   check('rejected speaker extra fresh-evidence retry', src.includes('attempt < 4') && src.includes('fetchEvidence(speaker, attempt === 1 ? true : 2)') &&
     src.includes('last-chance retry'));
+}
+
+// judge visibility: status, error+retry, big winner
+{
+  check('judge status bubble with progress', src.includes('Blind judge panel voting (') && src.includes('s elapsed') && src.includes('judgeStatus'));
+  check('judge failure surfaces error + retry button', src.includes('No winner declared yet') && src.includes('judgeRetryBtn') && src.includes('Retry judging'));
+  check('big winner line in verdict render', src.includes('verdict-winner') && src.includes('Winner: '));
+  check('judge controls wired', indexHtml.includes('id="judgeBtn"') && indexHtml.includes('id="judgesSelect"') && src.includes("$('#judgeBtn')"));
+  check('cache-bust v28', indexHtml.includes('app.js?v=28'));
 }
 
 console.log(failures.length?'\nFAILURES: '+failures.join(', '):'\nALL PASS');

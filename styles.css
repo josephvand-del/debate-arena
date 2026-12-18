@@ -219,3 +219,6 @@ body { max-width: 1120px; padding-left: 252px; }
 .verdict-judge > summary { cursor: pointer; }
 .verdict-scores { color: var(--muted); font-size: 12px; }
 #judgeNote { margin-top: 0; }
+
+.verdict-winner{font-size:1.35em;font-weight:800;margin:6px 0 10px;}
+.judge-retry .btn{margin-top:4px;}

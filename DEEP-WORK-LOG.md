@@ -181,3 +181,11 @@ No timeouts anywhere: client cloud chat/fact-check/evidence fetches and relay up
 - 30 judges x full transcript is the biggest quota item in the app (~30 calls, each several thousand input tokens); free-tier daily limits may drop judges on heavy days — dropped count is shown, smaller panel (7/15) is the fallback. Live 30-judge run unverified until redeploy + run.
 - Blind is label-blind, not content-blind: arguments themselves reveal ideology; scrubbing labels/personas is the enforceable guarantee.
 - Duplicate/stance/overlap checks remain heuristic.
+
+# Judge visibility fix (Dec 17, 2026)
+- Joseph live: debate finished, no winner declared, no judge UI in paste (likely cached pre-round-7 page / silent judge failure).
+- Status bubble now "Blind judge panel voting (30 judges)…" with elapsed-seconds progress, replaced by verdict card with big Winner line (tally in heading).
+- Judge failure: plain error "No winner declared yet" + Retry judging button, never silent.
+- Judge button + panel selector verified wired in controls; cache-bust app.js?v=28.
+- Auto-judge after finished cloud debate (incl. Continue finish, same loop) verified in code + tests.
+- Tests: test-v5 + test-deep ALL PASS (+5 visibility checks). Page-side only; relay redeploy still needed if round-7 judge mode not yet deployed.

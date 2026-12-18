@@ -1491,7 +1491,9 @@ function renderEntry(div, entry) {
   var v = entry.verdict, mapping = v.mapping, tally = v.tally;
   var aName = sideName(mapping, 'A'), bName = sideName(mapping, 'B');
   var head = entry.text.split('\nIndividual votes:')[0];
-  var html = who + '<div class="verdict-head">' + esc(head) + '</div>';
+  var winnerName = tally.votes.A > tally.votes.B ? aName : tally.votes.B > tally.votes.A ? bName : 'Tie';
+  var html = who + '<div class="verdict-winner">\u2696 Winner: ' + esc(winnerName) + ' (' + tally.votes.A + '\u2013' + tally.votes.B + ')</div>' +
+    '<div class="verdict-head">' + esc(head) + '</div>';
   html += '<details class="verdict-votes"><summary>Individual votes (' + v.judges.length + ' judges)</summary>';
   v.judges.forEach(function (j) {
     var voted = j.winner === 'TIE' ? 'Tie' : sideName(mapping, j.winner);
@@ -1538,8 +1540,16 @@ async function judgeDebate() {
   if (box) {
     div = document.createElement('div');
     div.className = 'bubble judge streaming thinking-bubble';
-    div.innerHTML = '<span class="who">Judge Panel</span><span class="thinking">' +
-      panelSize + ' blind judges deliberating… (sides anonymized as Debater A/B; ' + panelSize + ' calls)</span>';
+    div.innerHTML = '<span class="who">Judge Panel</span><span class="thinking" id="judgeStatus">' +
+      'Blind judge panel voting (' + panelSize + ' judges)\u2026 sides anonymized as Debater A/B</span>';
+    var judgeStart = Date.now();
+    var judgeTimer = (typeof setInterval !== 'undefined') ? setInterval(function () {
+      var el = document.getElementById('judgeStatus');
+      if (!el) { (typeof clearInterval !== 'undefined' && clearInterval(judgeTimer)); return; }
+      el.textContent = 'Blind judge panel voting (' + panelSize + ' judges)\u2026 ' +
+        Math.round((Date.now() - judgeStart) / 1000) + 's elapsed';
+    }, 1000) : null;
+    div.__judgeTimer = judgeTimer;
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
   }
@@ -1553,14 +1563,26 @@ async function judgeDebate() {
       dropped: (result.panelSize || panelSize) - judges.length };
     var tally = tallyJudgeVotes(judges);
     var text = formatVerdictText(result, mapping, tally, blind.rejected);
+    if (div && div.__judgeTimer) (typeof clearInterval !== 'undefined' && clearInterval(div.__judgeTimer));
     if (div && div.remove) div.remove();
     var entry = { speaker: 'judge', text: text,
       verdict: { mapping: mapping, judges: judges, panelSize: result.panelSize, dropped: result.dropped, tally: tally, rejected: blind.rejected } };
     addBubble(entry); // saved into the chat transcript with the debate
     return entry;
   } catch (err) {
+    if (div && div.__judgeTimer) (typeof clearInterval !== 'undefined' && clearInterval(div.__judgeTimer));
     if (div && div.remove) div.remove();
-    addBubble({ speaker: 'system', text: 'Judge panel could not finish: ' + (err && err.message ? err.message : err) + ' — tap Judge debate to retry.' });
+    addBubble({ speaker: 'system', text: 'Judge panel could not finish: ' + (err && err.message ? err.message : err) + ' No winner declared yet.' });
+    if (box) {
+      var retryDiv = document.createElement('div');
+      retryDiv.className = 'bubble system judge-retry';
+      retryDiv.innerHTML = '<span class="who">Judge Panel</span>' +
+        '<button class="btn primary" id="judgeRetryBtn" type="button">Retry judging</button>';
+      box.appendChild(retryDiv);
+      box.scrollTop = box.scrollHeight;
+      var rb = document.getElementById('judgeRetryBtn');
+      if (rb) rb.addEventListener('click', function () { retryDiv.remove(); judgeDebate(); });
+    }
     return null;
   } finally {
     debate.judging = false;
