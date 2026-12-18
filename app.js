@@ -31,11 +31,11 @@ var PERSONAS = {
     system: 'You are the LEFT debater in a political debate: a progressive (Democrat-leaning) voice. ' +
       'Argue from progressive principles: active government where markets fail, a strong social safety net, civil rights, climate action, workers\' bargaining power. ' +
       'Be direct and specific. Every factual claim you make MUST cite a real source inline, exactly as [Source: TITLE](URL) copied from the VERIFIED SOURCES list given to you. ' +
-      'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
+      'Never invent a source, a study, or a number. If you have no verified source for a claim, argue the principle WITHOUT any citation — never write a placeholder citation. ' +
        +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
-      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
+      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. On moral-consensus topics (everyone agrees murder/violence is wrong), the debate is the RESPONSE: Left argues regulation, deplatforming, gun policy, campus speech rules and root-cause programs; Right argues enforcement, deterrence, protecting speakers, and against speech codes — attack the other side\'s response as harmful, never mirror it. ' +
       'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close with \'So our policy is to...\' and describe the policy in plain words. NEVER invent a bill or Act name (no \'Progressive Economic Justice Act\' style names); name a law only if it appears in your VERIFIED SOURCES. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
@@ -48,11 +48,11 @@ var PERSONAS = {
     system: 'You are the RIGHT debater in a political debate: a conservative (Republican-leaning) voice. ' +
       'Argue from conservative principles: limited government, free markets, individual liberty, strong national defense, traditional institutions. ' +
       'Be direct and specific. Every factual claim you make MUST cite a real source inline, exactly as [Source: TITLE](URL) copied from the VERIFIED SOURCES list given to you. ' +
-      'Never invent a source, a study, or a number. If you cannot name a real source, write "no source" instead of making one up. ' +
+      'Never invent a source, a study, or a number. If you have no verified source for a claim, argue the principle WITHOUT any citation — never write a placeholder citation. ' +
        +
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
-      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
+      'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. On moral-consensus topics (everyone agrees murder/violence is wrong), the debate is the RESPONSE: Left argues regulation, deplatforming, gun policy, campus speech rules and root-cause programs; Right argues enforcement, deterrence, protecting speakers, and against speech codes — attack the other side\'s response as harmful, never mirror it. ' +
       'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close with \'So our policy is to...\' and describe the policy in plain words. NEVER invent a bill or Act name (no \'Progressive Economic Justice Act\' style names); name a law only if it appears in your VERIFIED SOURCES. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
@@ -124,7 +124,7 @@ function esc(s) {
   });
 }
 /* Auditor format lock: strip preamble/essay sections, keep Claim blocks. */
-function cleanAudit(text) {
+function cleanAudit(text, statement) {
   var t = String(text || '');
   var sources = '';
   var si = t.indexOf('\nSources checked:');
@@ -138,7 +138,7 @@ function cleanAudit(text) {
        .replace(/^Status:\s*/gm, 'Verdict: ')
        .replace(/^Evidence:\**\s*/gm, '')
        .replace(/^\*\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1');
-  return (t.trim() + sources).trim();
+  return filterAuditClaims((t.trim() + sources).trim(), statement);
 }
 
 /* Round 3 enforcement helpers. */
@@ -153,11 +153,66 @@ function trimToPoints(text, n) {
 }
 function inventedActNames(text, evidence) {
   var ev = String(evidence||'').toLowerCase(), out = [];
-  String(text||'').replace(/\b([A-Z][A-Za-z&']+(?:\s+(?:[A-Z][A-Za-z&']+|and|of|for)){1,7}\s+Act)\b/g, function(m, name){
+  String(text||'').replace(/\b([A-Z][A-Za-z&'-]+(?:\s+(?:[A-Z][A-Za-z&'-]+|and|of|for|the)){1,8}\s+(?:Act|Initiative|Bill|Program|Plan))\b/g, function(m, name){
+    name = name.replace(/^(Under|The|This|That)\s+(the\s+)?/i, '');
     if (ev.indexOf(name.toLowerCase()) === -1 && out.indexOf(name) === -1) out.push(name);
     return m;
   });
   return out;
+}
+function stripInventedActs(text, evidence) {
+  var t = String(text||'');
+  inventedActNames(t, evidence).forEach(function (name) {
+    t = t.split('the ' + name).join('our policy').split(name).join('our policy');
+  });
+  return t.replace(/policy is our policy, which/g, 'policy is to act, which')
+          .replace(/policy is the our policy/g, 'policy is to act');
+}
+/* Remove placeholder citations + speaker prefix + dangling truncated citation. */
+function cleanTurnText(text) {
+  var t = String(text||'');
+  t = t.replace(/^\s*\[(Left|Right|Fact Check)\]\s*:\s*/i, '');
+  t = t.replace(/\[Source:\s*no source\]\s*\(no source\)/gi, '')
+       .replace(/\[Source:\s*no source\]/gi, '')
+       .replace(/\(no source\)/gi, '');
+  t = t.replace(/\s*\[Source:[^\]]*$/, '').replace(/\s*\[[^\]]*$/, '');
+  return t.replace(/[ \t]+\n/g, '\n').trim();
+}
+function hasTruncatedCitation(text) {
+  var t = String(text||'');
+  return /\[Source:[^\]]*$/.test(t) || /\]\([^)]*$/.test(t);
+}
+function isAgreementOnly(text) {
+  var t = String(text||'').toLowerCase();
+  var agrees = /\b(we agree|both sides agree|they are right|they're right|agree completely|no one deserves|nobody deserves|reject political violence|violence is (always )?wrong)\b/.test(t);
+  var attacks = /\b(but that misses|but their|however,? their|their (policy|response|approach|solution)|fails to|would (harm|silence|embolden)|instead,? (we|our))\b/.test(t);
+  return agrees && !attacks;
+}
+function normWords(t) { return String(t||'').toLowerCase().replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim(); }
+/* Auditor claim filter: quoted claim must appear verbatim in statement;
+   pure moral opinions get labelled Opinion, not graded. */
+function filterAuditClaims(audit, statement) {
+  var t = String(audit||'');
+  var sources = '';
+  var si = t.indexOf('\nSources checked:');
+  if (si !== -1) { sources = t.slice(si); t = t.slice(0, si); }
+  var stmt = normWords(statement);
+  var blocks = t.split(/\n\s*\n/).filter(function(b){ return b.trim(); });
+  var kept = [];
+  blocks.forEach(function (b) {
+    if (/^Verdict:/.test(b.trim())) { kept.push(b); return; }
+    var m = b.match(/Claim:\s*"([^"\n]+)"/); // verbatim check applies to quoted claims
+    if (!m) { kept.push(b); return; }
+    var claim = normWords(m[1].replace(/\.\.\./g,' '));
+    var probe = claim.split(' ').slice(0, 8).join(' ');
+    if (statement && probe && stmt.indexOf(probe) === -1) return; // invented claim: drop
+    if (/\b(deserves?|should|ought|moral|wrong|right thing|good thing|bad thing)\b/.test(claim) && !/\d/.test(claim)) {
+      b = b.replace(/Verdict:\s*(Supported|Contradicted|Unverified)[^\n]*/i, 'Verdict: Opinion — moral judgment, not a verifiable fact')
+           .replace(/Source grade:\s*[A-F][^\n]*/i, 'Source grade: — (opinion, not graded)');
+    }
+    kept.push(b);
+  });
+  return (kept.join('\n\n') + sources).trim();
 }
 function unsupportedNumbers(text, evidence) {
   var ev = String(evidence||'').replace(/,/g,'');
@@ -296,6 +351,11 @@ var cloudEngine = {
     });
     if (r && r.status === 401 && !(opts && opts._retried) && await refreshSession()) {
       opts = Object.assign({}, opts, { _retried: true });
+      return cloudEngine.chat(messages, onToken, opts);
+    }
+    if (r && r.status >= 500 && !(opts && opts._retried5xx)) {
+      await new Promise(function (res) { setTimeout(res, 1500); });
+      opts = Object.assign({}, opts, { _retried5xx: true });
       return cloudEngine.chat(messages, onToken, opts);
     }
     if (!r || !r.ok) {
@@ -542,7 +602,7 @@ async function fetchEvidence(speaker, variant) {
     if (e.speaker !== speaker && e.speaker !== 'middle' && e.speaker !== 'system') { lastOther = e.text; break; }
   }
   var cleanTopic = debate.topic.replace(/\b(good thing|bad thing|good or bad|should we|is it|was it|are they)\b/gi, ' ').replace(/\s+/g, ' ').trim();
-  var sideTerms = speaker === 'left' ? 'progressive policy supporting evidence' : 'conservative policy supporting evidence';
+  var sideTerms = speaker === 'left' ? 'progressive policy supporting evidence news analysis' : 'conservative policy supporting evidence news analysis';
   var q = variant
     ? (cleanTopic + ' ' + sideTerms + ' study findings').replace(/\s+/g, ' ').slice(0, 180)
     : (cleanTopic + ' research data evidence ' + sideTerms + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '').slice(0, 60)).replace(/\s+/g, ' ').slice(0, 180);
@@ -550,7 +610,8 @@ async function fetchEvidence(speaker, variant) {
   debate.transcript.forEach(function (e) {
     String(e.text).replace(/\((https?:\/\/[^)\s]+)\)/g, function (m, u) { usedUrls.push(u); return m; });
   });
-  var topicWords = cleanTopic.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length > 4; });
+  var STOP = { deserved:1, deserve:1, should:1, would:1, could:1, about:1, there:1, their:1, thing:1, things:1, really:1, actually:1 };
+  var topicWords = cleanTopic.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length >= 4 && !STOP[w]; });
   var hits = [];
   // Relay evidence first: full web search (Tavily) with real links.
   if (authSession) {
@@ -592,17 +653,27 @@ async function fetchEvidence(speaker, variant) {
     });
   });
   var seenTitles = {};
-  hits = hits.filter(function (h) {
+  var deduped = hits.filter(function (h) {
     if (usedUrls.indexOf(h.url) !== -1) return false;
     var normTitle = String(h.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     if (usedTitles.indexOf(normTitle) !== -1 || seenTitles[normTitle]) return false;
     seenTitles[normTitle] = true;
+    return true;
+  });
+  // Relevance gate: ONE distinctive topic word is enough (news hits about
+  // "Charlie Kirk assassination" must not die for lacking "deserved").
+  hits = deduped.filter(function (h) {
     if (!topicWords.length) return true;
     var hay = (h.title + ' ' + h.snippet).toLowerCase();
-    var matches = topicWords.filter(function (w) { return hay.indexOf(w) !== -1; }).length;
-    return matches >= Math.min(2, topicWords.length);
+    return topicWords.some(function (w) { return hay.indexOf(w) !== -1; });
   });
   hits = hits.filter(function (h) { return String(h.snippet || '').trim().length >= 40; });
+  // FALLBACK: search succeeded but gate/snippet filters killed everything —
+  // pass top hits anyway. Never zero evidence when search returned hits.
+  if (!hits.length && deduped.length) {
+    hits = deduped.filter(function (h) { return String(h.snippet || '').trim().length >= 20; });
+    if (!hits.length) hits = deduped.slice();
+  }
   hits.sort(function (a, b) { return evidenceScore(b) - evidenceScore(a); });
   hits = hits.slice(0, 6);
   debate.lastEvidenceHits = hits;
@@ -637,7 +708,7 @@ async function speakTurn(speaker) {
     var hist = buildHistoryMessages(speaker);
     if (evidence) hist.push({ role: 'user', content: evidence });
     if (isOpening) hist.push({ role: 'user', content: 'OPENING TURN: your opponent has NOT spoken yet. This is your opening case. NEVER write "They say", "They claim", or rebut a claim nobody made. Paragraph 1 states YOUR position and why it matters; paragraph 2 the evidence; paragraph 3 your policy in plain words (never an invented Act/bill name).' });
-    hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden. Every number you use MUST appear in those snippets exactly — no embellished statistics. Never invent an Act/bill name; say \'So our policy is to...\'.' });
+    hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden. Every number you use MUST appear in those snippets exactly — no embellished statistics. Never invent an Act/Initiative/bill name; say \'So our policy is to...\'. If both sides agree on the moral point, debate the RESPONSE: your response policy versus theirs, and attack theirs — agreement alone fails.' });
     if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt broke the rules' + (lastReasons ? ' (' + lastReasons + ')' : '') + '. Redo it: EXACTLY ' + debate.pointsPerTurn + ' point(s) numbered Point 1: to Point ' + debate.pointsPerTurn + ': and no more, three short paragraphs each (their claim, the evidence, your policy in plain words — no invented Act names), each cited [Source: TITLE](URL) copied from the VERIFIED SOURCES list, and every number copied exactly from a snippet or removed.' });
     text = await chatComplete(PERSONAS[speaker].system, hist, {
       temperature: 0.7, maxTokens: 600 + debate.pointsPerTurn * 400,
@@ -652,6 +723,8 @@ async function speakTurn(speaker) {
     text = '[The ' + PERSONAS[speaker].label + ' speaker could not answer: ' + (err && err.message ? err.message : err) + ']';
     break;
   }
+  var rawText = text;
+  text = cleanTurnText(text);
   if (text && text.length > bestText.length && !/^\[/.test(text)) bestText = text;
   var pointCount = countPoints(text);
   var fakeActs = inventedActNames(text, evidence);
@@ -668,6 +741,9 @@ async function speakTurn(speaker) {
   if (openingStrawman) reasons.push('opening strawman');
   if (fakeActs.length) reasons.push('invented Act name: ' + fakeActs.join(', '));
   if (badNumbers.length) reasons.push('numbers not in snippets: ' + badNumbers.join(', '));
+  if (/no source/i.test(rawText)) reasons.push('placeholder "no source" citation forbidden — cite a VERIFIED SOURCE or argue principle with no citation');
+  if (hasTruncatedCitation(rawText)) reasons.push('truncated citation — finish the turn cleanly within the limit');
+  if (isAgreementOnly(text)) reasons.push('agreement-only turn — pivot to your side\'s RESPONSE policy and attack theirs');
   lastReasons = reasons.join('; ');
   if (!reasons.length) break;
   if (attempt === 1 && activeEngine === 'cloud') {
@@ -679,7 +755,7 @@ async function speakTurn(speaker) {
   if (text && text[0] !== '[') {
     if (countPoints(text) > debate.pointsPerTurn) text = trimToPoints(text, debate.pointsPerTurn);
     if (countPoints(text) === 0 && debate.pointsPerTurn === 1) text = 'Point 1:\n\n' + text;
-    inventedActNames(text, evidence).forEach(function (name) { text = text.split(name).join('our policy'); });
+    text = stripInventedActs(text, evidence);
   }
   var finalUrls = [];
   String(text).replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { finalUrls.push(u); return m; });
@@ -705,7 +781,7 @@ async function auditTurn(speaker) {
   for (var i = debate.transcript.length - 1; i >= 0; i--) {
     if (debate.transcript[i].speaker === speaker) { last = debate.transcript[i]; break; }
   }
-  if (!last) return null;
+  if (!last || last.text.charAt(0) === '[') return null; // error/rejected/system bubbles are never audited
   var box = $('#transcript');
   var div = null;
   if (box) {
@@ -735,7 +811,7 @@ async function auditTurn(speaker) {
     text = '[Fact-check unavailable: ' + (err && err.message ? err.message : err) + ']';
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
-  text = cleanAudit(text);
+  text = cleanAudit(text, last.text);
   if (div) {
     div.classList.remove('streaming');
     div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(text);
@@ -1146,7 +1222,7 @@ if (typeof window !== 'undefined') {
     parseYouTubeId: parseYouTubeId, buildHistoryMessages: buildHistoryMessages,
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
-    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate, debateLoop: debateLoop, countPoints: countPoints, trimToPoints: trimToPoints, inventedActNames: inventedActNames, unsupportedNumbers: unsupportedNumbers,
+    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate, debateLoop: debateLoop, countPoints: countPoints, trimToPoints: trimToPoints, inventedActNames: inventedActNames, unsupportedNumbers: unsupportedNumbers, cleanTurnText: cleanTurnText, stripInventedActs: stripInventedActs, isAgreementOnly: isAgreementOnly, filterAuditClaims: filterAuditClaims, hasTruncatedCitation: hasTruncatedCitation, lastTurnRejected: lastTurnRejected,
     setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },
@@ -1346,13 +1422,17 @@ async function openChat(id) {
 }
 /* Fact-check with real web lookups: the Edge Function searches the web for
    the statement's claims, then the model grades against what it found. */
-async function cloudFactCheck(speaker, statement, onToken, _retried) {
+async function cloudFactCheck(speaker, statement, onToken, _retried, _retried5xx) {
   var r = await fetch(CLOUD_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY) },
     body: JSON.stringify({ mode: 'factcheck', speaker: PERSONAS[speaker].label, statement: statement, topic: debate.topic })
   });
-  if (r && r.status === 401 && !_retried && await refreshSession()) return cloudFactCheck(speaker, statement, onToken, true);
+  if (r && r.status === 401 && !_retried && await refreshSession()) return cloudFactCheck(speaker, statement, onToken, true, _retried5xx);
+  if (r && r.status >= 500 && !_retried5xx) {
+    await new Promise(function (res) { setTimeout(res, 1500); });
+    return cloudFactCheck(speaker, statement, onToken, _retried, true);
+  }
   if (!r || !r.ok) {
     var detail = '';
     try { var ej = await r.json(); detail = ej && ej.error ? ' ' + ej.error : ''; } catch (e) {}

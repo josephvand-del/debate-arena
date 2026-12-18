@@ -97,3 +97,21 @@ supabase/functions/debate/index.ts (ONE batched redeploy file).
 - No relay change this round — no redeploy needed for round 3 (previous academic/round-2 relay file still applies if not yet deployed).
 ## Remaining weaknesses
 - Under-count points after retries still shows as-is (cannot invent missing point); stance prompt-level; auditor snippet-level; live auto-run unverified until Joseph runs it.
+
+# Round 4 (Dec 17, 2026) — Kirk consensus topic rated 3/10
+## Root cause: evidence starvation
+Topic words were {charlie, deserved} ("kirk" is 4 letters, excluded by >4 filter) and gate required BOTH words in title+snippet. News hits ("Charlie Kirk assassination...") lack "deserved" -> all evidence rejected -> principle-only turns. Persona also literally instructed 'write "no source"', producing [Source: no source](no source) placeholders.
+## Fixes
+1. Evidence gate: words >=4 chars, stopwords (deserved/should/...) excluded, ONE distinctive word passes; FALLBACK passes top deduped hits if gate+snippet filters kill everything — never zero evidence when search returned hits. News terms added to side query.
+2. Placeholder citations: persona instruction removed; cleanTurnText strips [Source: no source](no source), [Left]: prefixes, dangling truncated citations; validation retries on placeholder/truncation.
+3. Consensus pivot: personas + final instruction — debate the RESPONSE (Left regulation/deplatforming/gun policy/campus rules vs Right enforcement/deterrence/protect speakers/anti-speech-codes), attack theirs; isAgreementOnly validation retries agreement-only turns.
+4. Fake Acts: regex now Act/Initiative/Bill/Program/Plan incl. hyphenated names (De-Escalation); stripInventedActs fallback with grammar cleanup; leading Under/The stripped so real Acts in evidence pass.
+5. Auditor invented claims: relay prompt verbatim-quote rule + client filterAuditClaims drops quoted claims not verbatim in statement; moral opinions labelled Verdict: Opinion, not graded (relay + client).
+6. Error/rejected bubbles never audited: guard inside auditTurn itself (not just loop).
+7. 5xx (incl. 546) auto-retry once with 1.5s backoff in cloud chat + fact-check.
+## Tests
+- node --check OK; test-v5 ALL PASS; test-deep ALL PASS (+16 round-4 Kirk cases incl. simulated evidence-starvation fetch, invented-claim drop, opinion label).
+## Relay
+- YES one redeploy: auditor verbatim/opinion prompt (batched with any undeployed round-2/academic relay).
+## Remaining weaknesses
+- Agreement detection heuristic; stance prompt-level; auditor snippet-level; live consensus-topic run unverified until Joseph redeploys + refreshes (?v=24).

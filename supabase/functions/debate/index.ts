@@ -249,6 +249,7 @@ const AUDITOR =
   "Ignore search results that are ads, stock tips, social posts, or off-topic; name them as junk evidence if they are all you got. " +
   "Never fill gaps from your own knowledge. End with one line: \"Verdict: ...\" naming the strongest and weakest claim. " +
   "Audit ONLY claims actually stated in the statement — never split one sentence into extra claims about implications, costs, or principles. " +
+  "Quote each claim VERBATIM from the statement — copy the debater's exact words; a claim that does not appear word-for-word in the statement must not be audited. Pure moral opinions (deserves, should, wrong, good/bad) are labelled \"Verdict: Opinion\" with no source grade — never Supported/Unverified. " +
   "STRICT OUTPUT FORMAT — no introduction, no preamble, no Context/Nuance/Summary section, no essay. Start directly with \"Claim:\". Audit at most 3 claims. " +
   "Format per claim, exactly: \"Claim: <short quote>\nVerdict: Supported/Contradicted/Unverified — <one plain sentence why, citing [n]>\nSource grade: X — <one short reason>\" Blank line between claims. Be terse and clear.";
 

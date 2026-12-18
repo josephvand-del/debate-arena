@@ -94,5 +94,44 @@ check('one failed turn cannot kill run', src.includes("try { await speakTurn('le
   check('auto-run finished message + stopped', DA.debate.running === false && DA.debate.transcript[DA.debate.transcript.length-1].text.includes('finished after 5 rounds'));
 }
 
+// ---- round 4: Kirk consensus-topic failures ----
+check('persona never instructs no-source placeholder', !DA.PERSONAS.left.system.includes('write "no source" instead') && DA.PERSONAS.left.system.includes('never write a placeholder'));
+check('consensus response pivot in persona', DA.PERSONAS.right.system.includes('RESPONSE') && DA.PERSONAS.right.system.includes('against speech codes'));
+check('no-source placeholder stripped', DA.cleanTurnText('Point 1: x [Source: no source](no source).') === 'Point 1: x .');
+check('speaker prefix + truncated citation stripped', DA.cleanTurnText('[Left]: Point 1: abc [Source: no') === 'Point 1: abc');
+check('truncated citation detected', DA.hasTruncatedCitation('...public figures [') === false && DA.hasTruncatedCitation('x [Source: Foo') === true);
+const kirkActs = 'the National Civil Dialogue and Safety Act, the Secure Speech Enforcement Act, the Community Peace and De-Escalation Initiative, the National Defense and Domestic Security Enhancement Act';
+check('Kirk fake Acts/Initiative all detected', DA.inventedActNames(kirkActs, 'news about kirk').length === 4, DA.inventedActNames(kirkActs,''));
+check('fake Acts stripped to our policy', !/Act|Initiative/.test(DA.stripInventedActs('So my policy is the Secure Speech Enforcement Act, which helps.', '')));
+check('agreement-only detected, attack turn ok',
+  DA.isAgreementOnly('Point 1: No one deserves to die. We must reject political violence completely.') === true &&
+  DA.isAgreementOnly('Point 1: No one deserves to die, but that misses how their policy would silence speakers.') === false);
+const kirkStmt = 'Point 1: no human being deserves to die for their public speech today. Wishing harm turns communities into places of fear.';
+const kirkAudit = 'Claim: "no human being deserves to die for their public speech"\nVerdict: Supported — x [7].\nSource grade: F — no source.\n\nClaim: "The assassination of Charlie Kirk at Utah Valley University is a tragedy that defies politics."\nVerdict: Unverified — y.\nSource grade: F — no source.\n\nClaim: "Wishing harm turns communities into places of fear"\nVerdict: Unverified — z.\nSource grade: F — no source.\n\nSources checked:\n[1] T';
+const kirkClean = DA.cleanAudit(kirkAudit, kirkStmt);
+check('auditor invented claim dropped, verbatim kept', !kirkClean.includes('Utah Valley') && kirkClean.includes('Wishing harm') && kirkClean.includes('Sources checked:'), kirkClean);
+check('moral opinion labelled Opinion not graded', kirkClean.includes('Verdict: Opinion') && kirkClean.includes('not graded'), kirkClean);
+check('error bubble skips audit (guard)', src.includes("last.text.charAt(0) === '['") && DA.lastTurnRejected !== undefined);
+check('5xx retry cloud chat + factcheck', src.includes('_retried5xx') && (src.match(/status >= 500/g)||[]).length >= 2);
+check('evidence gate fallback present', src.includes('FALLBACK: search succeeded') && src.includes('topicWords.some'));
+check('relay auditor verbatim + opinion', relay.includes('VERBATIM') && relay.includes('Verdict: Opinion'));
+// evidence starvation simulation: relay returns news hits lacking "deserved"
+{
+  DA.debate.topic = 'charlie kirk deserved to die?';
+  DA.debate.transcript = [];
+  sandbox.authSession = undefined;
+  // fetchEvidence uses authSession global; inject via sandbox window scope is module var — instead test gate logic via fetch mock on wiki path
+  const origFetch = sandbox.fetch;
+  sandbox.fetch = async (url) => {
+    if (String(url).includes('wikipedia')) return { ok:true, json: async()=>({query:{search:[
+      {title:'Assassination of Charlie Kirk', snippet:'Charlie Kirk was assassinated at a university event in Utah during a speaking tour.'},
+      {title:'Charlie Kirk', snippet:'Charlie Kirk was an American conservative activist and founder of Turning Point USA.'}]}}) };
+    return { ok:false, json: async()=>({}) };
+  };
+  const ev = await DA.fetchEvidence('left');
+  check('Kirk news evidence passes gate (no starvation)', ev.includes('Assassination of Charlie Kirk') && !ev.includes('none found'), ev.slice(0,200));
+  sandbox.fetch = origFetch;
+}
+
 console.log(failures.length?'\nFAILURES: '+failures.join(', '):'\nALL PASS');
 process.exit(failures.length?1:0);
