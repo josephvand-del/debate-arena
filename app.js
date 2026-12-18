@@ -36,7 +36,7 @@ var PERSONAS = {
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
-      'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close naming your side\'s concrete policy by name. ' +
+      'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close with \'So our policy is to...\' and describe the policy in plain words. NEVER invent a bill or Act name (no \'Progressive Economic Justice Act\' style names); name a law only if it appears in your VERIFIED SOURCES. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
       'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
@@ -53,7 +53,7 @@ var PERSONAS = {
       'Every turn MUST add something new: a specific number, a named study or dataset, or a concrete example not used yet in this debate. ' +
       'Never restate your previous point in new words, never agree vaguely, never say "both sides" or "it is complex" without a hard fact attached. ' +
       'This is a real debate: you are trying to WIN for your side. Never adopt the other side\'s policy, never agree with their conclusion, and never concede your position. Even if both sides agree on a moral point, pivot to POLICY: your side\'s solution versus theirs, and attack their solution. Agreement is not a turn. ' +
-      'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close naming your side\'s concrete policy by name. ' +
+      'Open by quoting the other debater\'s actual words from their last turn and rebutting those — never invent a claim they did not make; if they have not spoken yet, state your own opening case instead. Then make your case, then close with \'So our policy is to...\' and describe the policy in plain words. NEVER invent a bill or Act name (no \'Progressive Economic Justice Act\' style names); name a law only if it appears in your VERIFIED SOURCES. ' +
       'Format: almost every sentence is its own paragraph — one complete thought, blank line, next thought. Never a wall of text. ' +
       'SIMPLE AND CLEAR: plain words a smart 15-year-old follows. Structure each point in three short paragraphs: (1) They said X — but that misses Y. (2) The evidence: one fact from the verified sources. (3) So my side\'s policy is Z, which fixes it. Never argue the other side\'s conclusion, even with their evidence — always land on YOUR policy. No jargon without explaining it in the same sentence. ' +
       'Cite only sources you are confident really exist (major agencies, well-known datasets, famous studies); if unsure of an exact number, give the direction and cite the dataset instead of inventing precision. ' +
@@ -132,8 +132,45 @@ function cleanAudit(text) {
   var ci = t.search(/Claim:/);
   if (ci > 0) t = t.slice(ci);
   t = t.split(/\n\s*(Context and Nuance|Context|Nuance|Summary|Overall)[:\n]/i)[0];
-  t = t.replace(/^\*\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1');
+  t = t.replace(/^\s*-{3,}\s*$/gm, '')
+       .replace(/^#{1,6}\s*/gm, '')
+       .replace(/^Claim\s+\d+\s*:\s*/gm, 'Claim: ')
+       .replace(/^Status:\s*/gm, 'Verdict: ')
+       .replace(/^Evidence:\**\s*/gm, '')
+       .replace(/^\*\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1');
   return (t.trim() + sources).trim();
+}
+
+/* Round 3 enforcement helpers. */
+function countPoints(text) {
+  return (String(text||'').match(/(?:^|\n)\s*(?:\*\*)?Point\s+\d+\s*[:.]/g) || []).length;
+}
+function trimToPoints(text, n) {
+  var t = String(text||'');
+  var re = /(?:^|\n)\s*(?:\*\*)?Point\s+(\d+)\s*[:.]/g, m, cut = -1;
+  while ((m = re.exec(t))) { if (parseInt(m[1],10) > n) { cut = m.index; break; } }
+  return (cut === -1 ? t : t.slice(0, cut)).trim();
+}
+function inventedActNames(text, evidence) {
+  var ev = String(evidence||'').toLowerCase(), out = [];
+  String(text||'').replace(/\b([A-Z][A-Za-z&']+(?:\s+(?:[A-Z][A-Za-z&']+|and|of|for)){1,7}\s+Act)\b/g, function(m, name){
+    if (ev.indexOf(name.toLowerCase()) === -1 && out.indexOf(name) === -1) out.push(name);
+    return m;
+  });
+  return out;
+}
+function unsupportedNumbers(text, evidence) {
+  var ev = String(evidence||'').replace(/,/g,'');
+  var body = String(text||'').replace(/\[Source:[^\]]+\]\([^)]*\)/g,'').replace(/Point\s+\d+\s*[:.]/g,'');
+  var out = [];
+  body.replace(/\$?\d[\d,]*\.?\d*\s*(?:%|percent|million|billion|trillion)?/g, function(m){
+    var num = m.replace(/[$,%\s]/g,'').replace(/(percent|million|billion|trillion)$/,'');
+    var precise = num.indexOf('.') !== -1 || num.replace(/\D/g,'').length >= 4 || m.indexOf(',') !== -1;
+    var isYear = /^(18|19|20)\d\d$/.test(num);
+    if (precise && !isYear && ev.indexOf(num) === -1 && out.indexOf(m.trim()) === -1) out.push(m.trim());
+    return m;
+  });
+  return out;
 }
 function trimText(s, n) {
   s = String(s || '');
@@ -565,9 +602,11 @@ async function fetchEvidence(speaker, variant) {
     var matches = topicWords.filter(function (w) { return hay.indexOf(w) !== -1; }).length;
     return matches >= Math.min(2, topicWords.length);
   });
+  hits = hits.filter(function (h) { return String(h.snippet || '').trim().length >= 40; });
   hits.sort(function (a, b) { return evidenceScore(b) - evidenceScore(a); });
   hits = hits.slice(0, 6);
-  if (!hits.length) return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.';
+  debate.lastEvidenceHits = hits;
+  if (!hits.length) { debate.lastEvidenceHits = []; return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.'; }
   return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number. STANCE CHECK: only use a source whose snippet conclusion supports YOUR side; if a snippet proves the other side, skip it silently — never cite evidence against yourself. If none support you, argue principle without statistics.\n' +
     hits.map(function (h, i) { return '[' + (i + 1) + '] ' + h.title + ' — ' + h.url + '\n' + h.snippet; }).join('\n');
 }
@@ -591,13 +630,15 @@ async function speakTurn(speaker) {
   var opponent = speaker === 'left' ? 'right' : 'left';
   var isOpening = !debate.transcript.some(function (e) { return e.speaker === opponent; });
   var bestText = '';
+  var lastReasons = '';
+  var askedAtStart = debate.pendingQuestion;
   for (var attempt = 0; attempt < 3; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
     if (evidence) hist.push({ role: 'user', content: evidence });
-    if (isOpening) hist.push({ role: 'user', content: 'OPENING TURN: your opponent has NOT spoken yet. This is your opening case. NEVER write "They say", "They claim", or rebut a claim nobody made. Paragraph 1 states YOUR position and why it matters; paragraph 2 the evidence; paragraph 3 your policy by name.' });
-    hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden.' });
-    if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt broke the rules: too short, too many points, or a citation without a real link from the VERIFIED SOURCES list. Redo it fuller: exactly ' + debate.pointsPerTurn + ' point(s), three short paragraphs each (their claim, the evidence, your policy), each cited [Source: TITLE](URL) copied from that list.' });
+    if (isOpening) hist.push({ role: 'user', content: 'OPENING TURN: your opponent has NOT spoken yet. This is your opening case. NEVER write "They say", "They claim", or rebut a claim nobody made. Paragraph 1 states YOUR position and why it matters; paragraph 2 the evidence; paragraph 3 your policy in plain words (never an invented Act/bill name).' });
+    hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden. Every number you use MUST appear in those snippets exactly — no embellished statistics. Never invent an Act/bill name; say \'So our policy is to...\'.' });
+    if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt broke the rules' + (lastReasons ? ' (' + lastReasons + ')' : '') + '. Redo it: EXACTLY ' + debate.pointsPerTurn + ' point(s) numbered Point 1: to Point ' + debate.pointsPerTurn + ': and no more, three short paragraphs each (their claim, the evidence, your policy in plain words — no invented Act names), each cited [Source: TITLE](URL) copied from the VERIFIED SOURCES list, and every number copied exactly from a snippet or removed.' });
     text = await chatComplete(PERSONAS[speaker].system, hist, {
       temperature: 0.7, maxTokens: 600 + debate.pointsPerTurn * 400,
       onToken: function (partial) {
@@ -612,30 +653,46 @@ async function speakTurn(speaker) {
     break;
   }
   if (text && text.length > bestText.length && !/^\[/.test(text)) bestText = text;
-  var pointCount = (text.match(/Point \d+:/g) || []).length;
+  var pointCount = countPoints(text);
+  var fakeActs = inventedActNames(text, evidence);
+  var badNumbers = noEvidence ? unsupportedNumbers(text, '') : unsupportedNumbers(text, evidence);
   var openingStrawman = isOpening && /\bThey (say|claim|argue)\b/.test(text.slice(0, 400));
   var citedUrls = [];
   text.replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { citedUrls.push(u); return m; });
-  var hasRealLink = activeEngine !== 'cloud' || (citedUrls.length > 0 && citedUrls.every(function (u) { return evidence && evidence.indexOf(u) !== -1; }));
-  if (text && text.length >= 350 && pointCount === debate.pointsPerTurn && (hasRealLink || noEvidence) && !openingStrawman) break;
+  var snippetUrls = (debate.lastEvidenceHits || []).map(function (h) { return h.url; });
+  var hasRealLink = activeEngine !== 'cloud' || (citedUrls.length > 0 && citedUrls.every(function (u) { return snippetUrls.indexOf(u) !== -1; }));
+  var reasons = [];
+  if (!text || text.length < 350) reasons.push('too short');
+  if (pointCount !== debate.pointsPerTurn) reasons.push('you wrote ' + pointCount + ' point(s), exactly ' + debate.pointsPerTurn + ' allowed');
+  if (!hasRealLink && !noEvidence) reasons.push('citation not in VERIFIED SOURCES with snippet text');
+  if (openingStrawman) reasons.push('opening strawman');
+  if (fakeActs.length) reasons.push('invented Act name: ' + fakeActs.join(', '));
+  if (badNumbers.length) reasons.push('numbers not in snippets: ' + badNumbers.join(', '));
+  lastReasons = reasons.join('; ');
+  if (!reasons.length) break;
   if (attempt === 1 && activeEngine === 'cloud') {
     var ev2 = await fetchEvidence(speaker, true);
     if (ev2 && ev2.indexOf('none found') === -1) { evidence = ev2; noEvidence = false; }
   }
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
+  if (text && text[0] !== '[') {
+    if (countPoints(text) > debate.pointsPerTurn) text = trimToPoints(text, debate.pointsPerTurn);
+    if (countPoints(text) === 0 && debate.pointsPerTurn === 1) text = 'Point 1:\n\n' + text;
+    inventedActNames(text, evidence).forEach(function (name) { text = text.split(name).join('our policy'); });
+  }
   var finalUrls = [];
   String(text).replace(/\[Source:[^\]]+\]\((https?:\/\/[^)\s]+)\)/g, function (m, u) { finalUrls.push(u); return m; });
   if (activeEngine === 'cloud' && !noEvidence && (!finalUrls.length || finalUrls.some(function (u) { return !evidence || evidence.indexOf(u) === -1; }))) {
-    text = '[Turn rejected — no verified source found for this point. Tap Next to continue.]';
+    text = '[Turn rejected — no verified source found for this point. Continuing to the next speaker.]';
   }
-  if (!text) text = '[No answer came back — tap Next to continue.]';
+  if (!text) text = '[No answer came back — continuing.]';
   if (div) {
     div.classList.remove('streaming');
     div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(text);
   }
   debate.transcript.push({ speaker: speaker, text: text });
-  debate.pendingQuestion = null;
+  if (debate.pendingQuestion === askedAtStart) debate.pendingQuestion = null;
   saveState();
   if (text && !debate.paused) speakText(text, speaker);
   return text;
@@ -708,32 +765,34 @@ async function waitWhilePaused() {
 function lastTurnRejected(side) {
   for (var i = debate.transcript.length - 1; i >= 0; i--) {
     var m = debate.transcript[i];
-    if (m.speaker === side) return m.text.indexOf('[Turn rejected') === 0;
+    if (m.speaker === side) return m.text.charAt(0) === '[';
   }
   return false;
 }
 async function debateLoop() {
+  // Rounds run AUTOMATICALLY: Left -> audit -> Right -> audit, x maxRounds.
+  // No arrow-click waiting. Stop/Pause buttons interrupt; one failed turn
+  // never kills the run.
   while (debate.running && !debate.stopping && debate.round < debate.maxRounds) {
     await waitWhilePaused();
     if (!debate.running || debate.stopping) break;
     debate.round += 1;
-    await speakTurn('left');
+    try { await speakTurn('left'); } catch (e) {}
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
-    if (!lastTurnRejected('left')) await auditTurn('left');
-    if (!debate.running || debate.stopping) break;
-    await waitForNext();           // Right waits for the arrow
-    await waitWhilePaused();
-    if (!debate.running || debate.stopping) break;
-    await speakTurn('right');
+    if (!lastTurnRejected('left')) { try { await auditTurn('left'); } catch (e) {} }
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
-    if (!lastTurnRejected('right')) await auditTurn('right');
-    if (debate.round < debate.maxRounds) await waitForNext();  // next round waits too
+    if (!debate.running || debate.stopping) break;
+    try { await speakTurn('right'); } catch (e) {}
+    if (!debate.running || debate.stopping) break;
+    await waitWhilePaused();
+    if (!lastTurnRejected('right')) { try { await auditTurn('right'); } catch (e) {} }
+    saveState();
   }
   if (debate.running && !debate.stopping) {
     debate.running = false;
-    addBubble({ speaker: 'system', text: 'Debate finished after ' + debate.round + ' round' + (debate.round === 1 ? '' : 's') + '. Enter a new topic or ask a question to keep going.' });
+    addBubble({ speaker: 'system', text: 'Debate finished after ' + debate.round + ' round' + (debate.round === 1 ? '' : 's') + '. Enter a new topic, ask a question, or Continue debate for more rounds.' });
   }
   setActiveAvatar(null);
   updateControlButtons();
@@ -1087,7 +1146,7 @@ if (typeof window !== 'undefined') {
     parseYouTubeId: parseYouTubeId, buildHistoryMessages: buildHistoryMessages,
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
-    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate,
+    askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate, debateLoop: debateLoop, countPoints: countPoints, trimToPoints: trimToPoints, inventedActNames: inventedActNames, unsupportedNumbers: unsupportedNumbers,
     setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },

@@ -81,3 +81,19 @@ supabase/functions/debate/index.ts (ONE batched redeploy file).
 - OpenAlex + Semantic Scholar merged into relay webSearch: academic hits (real abstract excerpts, ~400 chars) ranked first (up to 3 up front), then Exa/Tavily, dedupe URL+title, 6s timeouts, failures return [].
 - Live check from VM Dec 17: OpenAlex keyless shared-IP budget exhausted, Semantic Scholar keyless 429 — both handled gracefully; optional OPENALEX_API_KEY / SEMANTIC_SCHOLAR_API_KEY secrets supported for reliable quotas. Supabase egress IP may differ; unverified live until redeploy + debate.
 - test-deep +6 checks ALL PASS.
+
+# Round 3 (Dec 17, 2026) — Joseph: auto rounds + strict points; after Trump debate rated 7/10
+## Fixes
+1. AUTO ROUNDS: arrow pacing removed from loop; Left->audit->Right->audit runs automatically x selected rounds (verified exactly 5 in simulated auto-run), then finished message. Arrow button replaced with Pause + Stop in ask bar. Ask-question during run addressed next turn (pending-question race fixed). Continue extends by selected rounds; selector persisted.
+2. STRICT POINTS: countPoints/trimToPoints; over/under/unnumbered triggers retry with specific reason; final fallback trims extra points, prepends Point 1: to unnumbered single-point turns.
+3. Fake Act names banned in personas + final instruction; validation flags invented Acts (real Acts present in evidence allowed); fallback strips invented name to "our policy".
+4. Auditor Status:/Evidence:/###/--- variants normalized by cleanAudit to Claim/Verdict/Source grade.
+5. Stat embellishment: precise numbers (>=4 digits, decimals, comma numbers; years exempt) must appear in evidence snippets or retry with reason.
+6. Cited source must be an evidence item WITH snippet text (>=40 chars; title-only hits filtered out before debater sees them).
+7. Error recovery: each speak/audit wrapped; one failed turn cannot kill auto-run; error/rejected bubbles skip audit. Autosave after every turn + round.
+## Tests
+- node --check OK; test-v5 ALL PASS; test-deep ALL PASS (+16 round-3 checks incl. simulated 5-round auto-run exact counts).
+## Relay
+- No relay change this round — no redeploy needed for round 3 (previous academic/round-2 relay file still applies if not yet deployed).
+## Remaining weaknesses
+- Under-count points after retries still shows as-is (cannot invent missing point); stance prompt-level; auditor snippet-level; live auto-run unverified until Joseph runs it.

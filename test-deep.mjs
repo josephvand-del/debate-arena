@@ -7,7 +7,7 @@ const check = (n, ok, d) => { console.log((ok?'PASS  ':'FAIL  ')+n+(ok?'':' :: '
 // static guards
 check('no undefined relay constants', !/RELAY_URL|SB_KEY/.test(src));
 check('evidence fetch + one variant refetch max', (src.match(/await fetchEvidence/g)||[]).length === 2);
-check('exact points enforced', src.includes('pointCount === debate.pointsPerTurn'));
+check('exact points enforced', src.includes('pointCount !== debate.pointsPerTurn') && src.includes('trimToPoints'));
 const relay = readFileSync(new URL('./supabase/functions/debate/index.ts', import.meta.url), 'utf8');
 check('relay token cap >= client ask (2000)', relay.includes('Math.min(2000'));
 check('auditor single-model (consistency)', relay.includes('geminiStream(auditMessages'));
@@ -58,5 +58,41 @@ check('optional academic keys supported', relay.includes('OPENALEX_API_KEY') && 
   check('abstract inverted-index reconstruction', reconstructAbstract({Abortion:[0],does:[1],not:[2],harm:[3],'mental':[4],health:[5]}) === 'Abortion does not harm mental health');
   check('abstract null -> empty', reconstructAbstract(null) === '');
 }
+
+// ---- round 3: auto rounds, strict points, fake Acts, stats, audit variants ----
+const indexHtml = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+check('no arrow pacing in loop (auto rounds)', !/await waitForNext/.test(src));
+check('stop+pause buttons replace arrow', indexHtml.includes('id="stopBtn"') && indexHtml.includes('id="pauseBtn"') && !indexHtml.includes('id="nextBtn"'));
+check('countPoints 3 when 2 selected', DA.countPoints('Point 1:\na\n\nPoint 2:\nb\n\nPoint 3:\nc') === 3);
+check('trimToPoints cuts extra point', DA.countPoints(DA.trimToPoints('Point 1:\na\n\nPoint 2:\nb\n\nPoint 3:\nc', 2)) === 2 && !DA.trimToPoints('Point 1:\na\n\nPoint 2:\nb\n\nPoint 3:\nc',2).includes('\nc'));
+check('countPoints 1 when 3 selected (under)', DA.countPoints('Point 1:\nonly') === 1);
+check('unnumbered points count 0', DA.countPoints('First, taxes. Second, jobs.') === 0);
+check('fake Act detected, real Act in evidence ok',
+  DA.inventedActNames('So my policy is the Progressive Economic Justice Act, which helps.', 'evidence about taxes').length === 1 &&
+  DA.inventedActNames('Under the Affordable Care Act, coverage rose.', 'the Affordable Care Act expanded coverage').length === 0);
+check('persona bans invented Acts', DA.PERSONAS.left.system.includes('NEVER invent a bill or Act name'));
+check('unsupported precise stat flagged, snippet stat ok, year ok',
+  DA.unsupportedNumbers('deregulation saved 23,858,014 hours in 2018', 'paperwork fell in 2018').includes('23,858,014') &&
+  DA.unsupportedNumbers('saved 23,858,014 hours', 'saved 23858014 hours total').length === 0);
+const statusAudit = DA.cleanAudit('Claim: "x"\nStatus: Supported\nEvidence:** The abstract states y [1].\n---\n### Claim 2: Shifts\nClaim: "z"\nStatus: Unverified\nEvidence: not present.\nSources checked:\n[1] T');
+check('Status/Evidence audit normalized', statusAudit.includes('Verdict: Supported') && statusAudit.includes('Verdict: Unverified') && !statusAudit.includes('Status:') && !statusAudit.includes('Evidence:') && !statusAudit.includes('###') && statusAudit.includes('Sources checked:'), statusAudit);
+check('evidence requires snippet text', src.includes("String(h.snippet || '').trim().length >= 40") && src.includes('snippetUrls'));
+check('one failed turn cannot kill run', src.includes("try { await speakTurn('left'); } catch (e) {}") && src.includes("try { await auditTurn('right'); } catch (e) {}"));
+// full auto-run: 5 rounds, no arrow, exact counts
+{
+  const longPoint = 'Point 1:\n\n' + 'Evidence matters here and the policy works for working families across the country today. '.repeat(6) + '\n\nSo our policy is to act on this evidence now.';
+  sandbox.window.__mockEngine = { chat: async (msgs) => {
+    const sys = msgs && msgs[0] && msgs[0].content || '';
+    return sys.includes('auditor') ? 'Claim: "x"\nVerdict: Supported — y [1].\nSource grade: B — z' : longPoint;
+  }, interrupt(){} };
+  DA.debate.topic = 'test topic'; DA.debate.transcript = []; DA.debate.round = 0;
+  DA.debate.maxRounds = 5; DA.debate.pointsPerTurn = 1; DA.debate.running = true; DA.debate.stopping = false; DA.debate.paused = false;
+  await DA.debateLoop();
+  const sp = DA.debate.transcript.map(e => e.speaker);
+  check('auto-run exactly 5 rounds L/audit/R/audit', DA.debate.round === 5 &&
+    sp.filter(x=>x==='left').length===5 && sp.filter(x=>x==='right').length===5 && sp.filter(x=>x==='middle').length===10, sp.join(','));
+  check('auto-run finished message + stopped', DA.debate.running === false && DA.debate.transcript[DA.debate.transcript.length-1].text.includes('finished after 5 rounds'));
+}
+
 console.log(failures.length?'\nFAILURES: '+failures.join(', '):'\nALL PASS');
 process.exit(failures.length?1:0);
