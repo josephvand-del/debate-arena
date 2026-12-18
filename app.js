@@ -64,9 +64,9 @@ var PERSONAS = {
     label: 'Fact Check',
     system: 'You are the MIDDLE avatar: a neutral source auditor, not a debater. You never take a side and never argue the topic. ' +
       'Given the previous debater\'s statement, list each factual claim on its own line, the source cited for it (if any), and grade the source: ' +
-      'A = primary source, peer-reviewed study, or official government data; ' +
+      'A = neutral primary source only: peer-reviewed study, official statistics/data agency (CBO, BLS, Census), court record; ' +
       'B = reputable news outlet citing primary data; ' +
-      'C = opinion piece or secondary summary with no data shown; ' +
+      'C = opinion piece, secondary summary, OR advocacy source — an elected official\'s press release/report and partisan think-tank material grade C at most, never A, even when official-looking; ' +
       'D = partisan blog, social post, or unnamed "studies show"; ' +
       'F = no source cited, or the cited source does not support the claim. ' +
       'End with one line: "Verdict: ..." naming the strongest and weakest claim. ' +
@@ -123,6 +123,45 @@ function esc(s) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
 }
+/* Timeouts: nothing may hang forever. Tests may shrink these. */
+function debateTimeout(name, fallback) {
+  var t = (typeof window !== 'undefined' && window.__debateTimeouts) || {};
+  return t[name] || fallback;
+}
+async function fetchWithTimeout(url, options, ms, label) {
+  options = options || {};
+  if (typeof AbortController === 'undefined') return fetch(url, options);
+  var ctrl = new AbortController();
+  var timedOut = false;
+  var timer = setTimeout(function () { timedOut = true; try { ctrl.abort(); } catch (e) {} }, ms);
+  // honour an external interrupt signal too
+  if (options.signal) {
+    if (options.signal.aborted) ctrl.abort();
+    else if (options.signal.addEventListener) options.signal.addEventListener('abort', function () { try { ctrl.abort(); } catch (e) {} });
+  }
+  try {
+    var r = await fetch(url, Object.assign({}, options, { signal: ctrl.signal }));
+    r.__clearTimeout = function () { clearTimeout(timer); };
+    r.__timedOut = function () { return timedOut; };
+    r.__timeoutMs = ms; r.__timeoutLabel = label || 'Request';
+    return r;
+  } catch (e) {
+    clearTimeout(timer);
+    if (timedOut) { var err = new Error((label || 'Request') + ' timed out after ' + Math.round(ms / 1000) + 's — connection dropped or server hung.'); err.isTimeout = true; throw err; }
+    throw e;
+  }
+}
+function thinkingLabel(speaker, phase) {
+  var who = speaker === 'middle' ? 'Fact-checker' : (PERSONAS[speaker] ? PERSONAS[speaker].label : speaker);
+  return who + ' is thinking… ' + (phase || 'searching sources');
+}
+function setBubbleThinking(div, speaker, phase) {
+  if (!div) return;
+  div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker] ? PERSONAS[speaker].label : speaker) + '</span>' +
+    '<span class="thinking">' + esc(thinkingLabel(speaker, phase)) + '</span>';
+  var box = $('#transcript');
+  if (box) box.scrollTop = box.scrollHeight;
+}
 /* Auditor format lock: strip preamble/essay sections, keep Claim blocks. */
 function cleanAudit(text, statement) {
   var t = String(text || '');
@@ -165,8 +204,9 @@ function stripInventedActs(text, evidence) {
   inventedActNames(t, evidence).forEach(function (name) {
     t = t.split('the ' + name).join('our policy').split(name).join('our policy');
   });
-  return t.replace(/policy is our policy, which/g, 'policy is to act, which')
-          .replace(/policy is the our policy/g, 'policy is to act');
+  return t.replace(/policy is our policy, which/g, 'policy is this, which')
+          .replace(/policy is the our policy/g, 'policy is this')
+          .replace(/policy is our policy\b/g, 'policy is this');
 }
 /* Remove placeholder citations + speaker prefix + dangling truncated citation. */
 function cleanTurnText(text) {
@@ -255,7 +295,9 @@ async function chatComplete(system, messages, opts) {
   var full = [{ role: 'system', content: system }].concat(messages);
   var out = '';
   var stream = await eng.chat(full, function (tok) {
-    out += tok;
+    // Cloud/Ollama engines pass cumulative text; mocks may pass deltas.
+    if (tok.length > out.length && tok.indexOf(out) === 0) out = tok;
+    else out += tok;
     if (opts.onToken) opts.onToken(out);
   }, { temperature: opts.temperature == null ? 0.7 : opts.temperature, maxTokens: opts.maxTokens || 350 });
   if (typeof stream === 'string') out = stream;
@@ -343,12 +385,21 @@ var cloudEngine = {
   chat: async function (messages, onToken, opts) {
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     cloudAbort = ctrl;
-    var r = await fetch(CLOUD_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession && authSession.access_token ? authSession.access_token : CLOUD_KEY) },
-      body: JSON.stringify({ messages: messages, temperature: (opts && opts.temperature != null) ? opts.temperature : 0.7, maxTokens: (opts && opts.maxTokens) ? opts.maxTokens : 350 }),
-      signal: ctrl ? ctrl.signal : undefined
-    });
+    var r;
+    try {
+      r = await fetchWithTimeout(CLOUD_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession && authSession.access_token ? authSession.access_token : CLOUD_KEY) },
+        body: JSON.stringify({ messages: messages, temperature: (opts && opts.temperature != null) ? opts.temperature : 0.7, maxTokens: (opts && opts.maxTokens) ? opts.maxTokens : 350 }),
+        signal: ctrl ? ctrl.signal : undefined
+      }, debateTimeout('chat', 90000), 'Debate turn');
+    } catch (e) {
+      if (!(opts && opts._retriedNet) && !(ctrl && ctrl.signal.aborted && !e.isTimeout)) {
+        await new Promise(function (res) { setTimeout(res, 1500); });
+        return cloudEngine.chat(messages, onToken, Object.assign({}, opts, { _retriedNet: true }));
+      }
+      throw e;
+    }
     if (r && r.status === 401 && !(opts && opts._retried) && await refreshSession()) {
       opts = Object.assign({}, opts, { _retried: true });
       return cloudEngine.chat(messages, onToken, opts);
@@ -377,13 +428,18 @@ var cloudEngine = {
       if (data === '[DONE]') return;
       try { var j = JSON.parse(data); var c = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if (c) push(c); } catch (e) {}
     };
-    if (r.body && r.body.getReader) {
-      var reader = r.body.getReader(); var dec = new TextDecoder(); var buf = '';
-      while (true) { var chunk = await reader.read(); if (chunk.done) break;
-        buf += dec.decode(chunk.value, { stream: true });
-        var parts = buf.split('\n'); buf = parts.pop(); parts.forEach(readLine); }
-      if (buf) readLine(buf);
-    } else if (r.text) { (await r.text()).split('\n').forEach(readLine); }
+    try {
+      if (r.body && r.body.getReader) {
+        var reader = r.body.getReader(); var dec = new TextDecoder(); var buf = '';
+        while (true) { var chunk = await reader.read(); if (chunk.done) break;
+          buf += dec.decode(chunk.value, { stream: true });
+          var parts = buf.split('\n'); buf = parts.pop(); parts.forEach(readLine); }
+        if (buf) readLine(buf);
+      } else if (r.text) { (await r.text()).split('\n').forEach(readLine); }
+    } catch (e) {
+      if (r.__timedOut && r.__timedOut()) { var err = new Error('Debate turn timed out after ' + Math.round(r.__timeoutMs / 1000) + 's mid-stream — connection dropped.'); err.isTimeout = true; throw err; }
+      throw e;
+    } finally { if (r.__clearTimeout) r.__clearTimeout(); }
     return out.trim();
   },
   interrupt: function () { if (cloudAbort) { try { cloudAbort.abort(); } catch (e) {} cloudAbort = null; } }
@@ -616,9 +672,10 @@ async function fetchEvidence(speaker, variant) {
   // Relay evidence first: full web search (Tavily) with real links.
   if (authSession) {
     try {
-      var er = await fetch(CLOUD_URL, { method: 'POST',
+      var er = await fetchWithTimeout(CLOUD_URL, { method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authSession.access_token, 'apikey': CLOUD_KEY },
-        body: JSON.stringify({ mode: 'evidence', query: q }) });
+        body: JSON.stringify({ mode: 'evidence', query: q }) }, debateTimeout('evidence', 25000), 'Evidence search');
+      if (er.__clearTimeout) er.__clearTimeout();
       if (er.ok) {
         var ej = await er.json();
         (ej.hits || []).forEach(function (h) { if (h.title && h.url) hits.push(h); });
@@ -626,7 +683,7 @@ async function fetchEvidence(speaker, variant) {
     } catch (e) {}
   }
   if (!hits.length) try {
-    var wr = await fetch('https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=4&srsearch=' + encodeURIComponent(q));
+    var wr = await fetchWithTimeout('https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=4&srsearch=' + encodeURIComponent(q), {}, debateTimeout('wiki', 8000), 'Wikipedia search'); if (wr.__clearTimeout) wr.__clearTimeout();
     if (wr.ok) {
       var wj = await wr.json();
       (wj.query && wj.query.search || []).forEach(function (h) {
@@ -636,7 +693,7 @@ async function fetchEvidence(speaker, variant) {
     }
   } catch (e) {}
   if (!hits.length) try {
-    var cr = await fetch('https://api.crossref.org/works?rows=3&select=title,DOI,abstract&query=' + encodeURIComponent(q));
+    var cr = await fetchWithTimeout('https://api.crossref.org/works?rows=3&select=title,DOI,abstract&query=' + encodeURIComponent(q), {}, debateTimeout('wiki', 8000), 'Crossref search'); if (cr.__clearTimeout) cr.__clearTimeout();
     if (cr.ok) {
       var cj = await cr.json();
       ((cj.message && cj.message.items) || []).forEach(function (h) {
@@ -690,13 +747,16 @@ async function speakTurn(speaker) {
     var empty = $('#emptyNote');
     if (empty) empty.remove();
     div = document.createElement('div');
-    div.className = 'bubble ' + speaker + ' streaming';
-    div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>';
+    div.className = 'bubble ' + speaker + ' streaming thinking-bubble';
     box.appendChild(div);
+    setBubbleThinking(div, speaker, 'searching sources');
   }
   var text = '';
   var run = debate.runId;
-  var evidence = await fetchEvidence(speaker);
+  var evidence;
+  try { evidence = await fetchEvidence(speaker); }
+  catch (e) { evidence = 'VERIFIED SOURCES: none found for this turn (evidence search failed: ' + (e && e.message ? e.message : e) + '). Make your point WITHOUT statistics or named studies — argue the principle instead. Do not invent a source.'; }
+  if (div) setBubbleThinking(div, speaker, 'writing');
   var noEvidence = !evidence || evidence.indexOf('none found') !== -1;
   var opponent = speaker === 'left' ? 'right' : 'left';
   var isOpening = !debate.transcript.some(function (e) { return e.speaker === opponent; });
@@ -713,7 +773,8 @@ async function speakTurn(speaker) {
     text = await chatComplete(PERSONAS[speaker].system, hist, {
       temperature: 0.7, maxTokens: 600 + debate.pointsPerTurn * 400,
       onToken: function (partial) {
-        if (div) {
+        if (div && partial) {
+          div.classList.remove('thinking-bubble');
           div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(partial);
           if (box) box.scrollTop = box.scrollHeight;
         }
@@ -746,12 +807,17 @@ async function speakTurn(speaker) {
   if (isAgreementOnly(text)) reasons.push('agreement-only turn — pivot to your side\'s RESPONSE policy and attack theirs');
   lastReasons = reasons.join('; ');
   if (!reasons.length) break;
+  if (attempt < 2 && div) setBubbleThinking(div, speaker, 'retrying — fixing: ' + lastReasons.slice(0, 80));
   if (attempt === 1 && activeEngine === 'cloud') {
-    var ev2 = await fetchEvidence(speaker, true);
+    var ev2 = null;
+    try { ev2 = await fetchEvidence(speaker, true); } catch (e) {}
     if (ev2 && ev2.indexOf('none found') === -1) { evidence = ev2; noEvidence = false; }
   }
   }
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
+  // Fake-Act strip is UNCONDITIONAL on final output — retries exhausted,
+  // error text, whatever. A name not in evidence never reaches the page.
+  text = stripInventedActs(cleanTurnText(text), evidence);
   if (text && text[0] !== '[') {
     if (countPoints(text) > debate.pointsPerTurn) text = trimToPoints(text, debate.pointsPerTurn);
     if (countPoints(text) === 0 && debate.pointsPerTurn === 1) text = 'Point 1:\n\n' + text;
@@ -764,8 +830,9 @@ async function speakTurn(speaker) {
   }
   if (!text) text = '[No answer came back — continuing.]';
   if (div) {
-    div.classList.remove('streaming');
+    div.classList.remove('streaming'); div.classList.remove('thinking-bubble');
     div.innerHTML = '<span class="who">' + esc(PERSONAS[speaker].label) + '</span>' + richText(text);
+    if (box) box.scrollTop = box.scrollHeight;
   }
   debate.transcript.push({ speaker: speaker, text: text });
   if (debate.pendingQuestion === askedAtStart) debate.pendingQuestion = null;
@@ -786,16 +853,16 @@ async function auditTurn(speaker) {
   var div = null;
   if (box) {
     div = document.createElement('div');
-    div.className = 'bubble middle streaming';
-    div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>';
+    div.className = 'bubble middle streaming thinking-bubble';
     box.appendChild(div);
+    setBubbleThinking(div, 'middle', 'checking sources');
   }
   var text = '';
   var run = debate.runId;
   try {
     if (activeEngine === 'cloud' && !(typeof window !== 'undefined' && window.__mockEngine)) {
       text = await cloudFactCheck(speaker, last.text, function (partial) {
-        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(partial);
+        if (div && partial) { div.classList.remove('thinking-bubble'); div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(partial); if (box) box.scrollTop = box.scrollHeight; }
       });
     } else {
     text = await chatComplete(PERSONAS.middle.system, [
@@ -803,7 +870,7 @@ async function auditTurn(speaker) {
     ], {
       temperature: 0.2, maxTokens: 1600,
       onToken: function (partial) {
-        if (div) div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(partial);
+        if (div && partial) { div.classList.remove('thinking-bubble'); div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(partial); if (box) box.scrollTop = box.scrollHeight; }
       }
     });
     }
@@ -813,8 +880,9 @@ async function auditTurn(speaker) {
   if (run !== debate.runId) { if (div && div.remove) div.remove(); return null; }
   text = cleanAudit(text, last.text);
   if (div) {
-    div.classList.remove('streaming');
+    div.classList.remove('streaming'); div.classList.remove('thinking-bubble');
     div.innerHTML = '<span class="who">' + esc(PERSONAS.middle.label) + '</span>' + richText(text);
+    if (box) box.scrollTop = box.scrollHeight;
   }
   debate.transcript.push({ speaker: 'middle', text: text });
   saveState();
@@ -848,23 +916,31 @@ function lastTurnRejected(side) {
 async function debateLoop() {
   // Rounds run AUTOMATICALLY: Left -> audit -> Right -> audit, x maxRounds.
   // No arrow-click waiting. Stop/Pause buttons interrupt; one failed turn
-  // never kills the run.
+  // never kills the run, and no failure is ever silent.
+  try {
   while (debate.running && !debate.stopping && debate.round < debate.maxRounds) {
     await waitWhilePaused();
     if (!debate.running || debate.stopping) break;
     debate.round += 1;
-    try { await speakTurn('left'); } catch (e) {}
+    try { await speakTurn('left'); } catch (e) { addBubble({ speaker: 'system', text: 'Left turn hit a problem (' + (e && e.message ? e.message : e) + ') — continuing to the next speaker.' }); }
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
-    if (!lastTurnRejected('left')) { try { await auditTurn('left'); } catch (e) {} }
+    if (!lastTurnRejected('left')) { try { await auditTurn('left'); } catch (e) { addBubble({ speaker: 'system', text: 'Fact-check hit a problem (' + (e && e.message ? e.message : e) + ') — continuing.' }); } }
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
     if (!debate.running || debate.stopping) break;
-    try { await speakTurn('right'); } catch (e) {}
+    try { await speakTurn('right'); } catch (e) { addBubble({ speaker: 'system', text: 'Right turn hit a problem (' + (e && e.message ? e.message : e) + ') — continuing to the next round.' }); }
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
-    if (!lastTurnRejected('right')) { try { await auditTurn('right'); } catch (e) {} }
+    if (!lastTurnRejected('right')) { try { await auditTurn('right'); } catch (e) { addBubble({ speaker: 'system', text: 'Fact-check hit a problem (' + (e && e.message ? e.message : e) + ') — continuing.' }); } }
     saveState();
+  }
+  } catch (e) {
+    debate.running = false;
+    addBubble({ speaker: 'system', text: 'Debate stopped by an error: ' + (e && e.message ? e.message : e) + ' — tap Continue debate to resume from round ' + debate.round + '.' });
+    setActiveAvatar(null);
+    updateControlButtons();
+    return;
   }
   if (debate.running && !debate.stopping) {
     debate.running = false;
@@ -1223,6 +1299,7 @@ if (typeof window !== 'undefined') {
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
     askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate, debateLoop: debateLoop, countPoints: countPoints, trimToPoints: trimToPoints, inventedActNames: inventedActNames, unsupportedNumbers: unsupportedNumbers, cleanTurnText: cleanTurnText, stripInventedActs: stripInventedActs, isAgreementOnly: isAgreementOnly, filterAuditClaims: filterAuditClaims, hasTruncatedCitation: hasTruncatedCitation, lastTurnRejected: lastTurnRejected,
+    chatComplete: chatComplete, fetchWithTimeout: fetchWithTimeout, thinkingLabel: thinkingLabel, setBubbleThinking: setBubbleThinking, cloudEngine: cloudEngine, cloudFactCheck: cloudFactCheck,
     setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },
@@ -1423,11 +1500,20 @@ async function openChat(id) {
 /* Fact-check with real web lookups: the Edge Function searches the web for
    the statement's claims, then the model grades against what it found. */
 async function cloudFactCheck(speaker, statement, onToken, _retried, _retried5xx) {
-  var r = await fetch(CLOUD_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY) },
-    body: JSON.stringify({ mode: 'factcheck', speaker: PERSONAS[speaker].label, statement: statement, topic: debate.topic })
-  });
+  var r;
+  try {
+    r = await fetchWithTimeout(CLOUD_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'apikey': CLOUD_KEY, 'Authorization': 'Bearer ' + (authSession ? authSession.access_token : CLOUD_KEY) },
+      body: JSON.stringify({ mode: 'factcheck', speaker: PERSONAS[speaker].label, statement: statement, topic: debate.topic })
+    }, debateTimeout('audit', 60000), 'Fact-check');
+  } catch (e) {
+    if (!_retried5xx) {
+      await new Promise(function (res) { setTimeout(res, 1500); });
+      return cloudFactCheck(speaker, statement, onToken, _retried, true);
+    }
+    throw e;
+  }
   if (r && r.status === 401 && !_retried && await refreshSession()) return cloudFactCheck(speaker, statement, onToken, true, _retried5xx);
   if (r && r.status >= 500 && !_retried5xx) {
     await new Promise(function (res) { setTimeout(res, 1500); });
@@ -1452,12 +1538,17 @@ async function cloudFactCheck(speaker, statement, onToken, _retried, _retried5xx
     if (data === '[DONE]') return;
     try { var j = JSON.parse(data); var c = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if (c) push(c); } catch (e) {}
   };
-  if (r.body && r.body.getReader) {
-    var reader = r.body.getReader(); var dec = new TextDecoder(); var buf = '';
-    while (true) { var chunk = await reader.read(); if (chunk.done) break;
-      buf += dec.decode(chunk.value, { stream: true });
-      var parts = buf.split('\n'); buf = parts.pop(); parts.forEach(readLine); }
-    if (buf) readLine(buf);
-  } else if (r.text) { (await r.text()).split('\n').forEach(readLine); }
+  try {
+    if (r.body && r.body.getReader) {
+      var reader = r.body.getReader(); var dec = new TextDecoder(); var buf = '';
+      while (true) { var chunk = await reader.read(); if (chunk.done) break;
+        buf += dec.decode(chunk.value, { stream: true });
+        var parts = buf.split('\n'); buf = parts.pop(); parts.forEach(readLine); }
+      if (buf) readLine(buf);
+    } else if (r.text) { (await r.text()).split('\n').forEach(readLine); }
+  } catch (e) {
+    if (r.__timedOut && r.__timedOut()) { var err = new Error('Fact-check timed out after ' + Math.round(r.__timeoutMs / 1000) + 's mid-stream — connection dropped.'); err.isTimeout = true; throw err; }
+    throw e;
+  } finally { if (r.__clearTimeout) r.__clearTimeout(); }
   return out.trim();
 }

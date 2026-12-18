@@ -115,3 +115,22 @@ Topic words were {charlie, deserved} ("kirk" is 4 letters, excluded by >4 filter
 - YES one redeploy: auditor verbatim/opinion prompt (batched with any undeployed round-2/academic relay).
 ## Remaining weaknesses
 - Agreement detection heuristic; stance prompt-level; auditor snippet-level; live consensus-topic run unverified until Joseph redeploys + refreshes (?v=24).
+
+# Round 5 (Dec 17, 2026) — Musk auto-rounds disconnect: Right never appeared
+## Root cause
+No timeouts anywhere: client cloud chat/fact-check/evidence fetches and relay upstream fetches (Gemini/Groq/Tavily/Exa/Wiki/claim-extraction) could hang forever; a hung Right turn left a dead page. Loading bubble was appended empty (who-label only, CSS ::after) WITHOUT scrolling, so it sat below the fold — "other side is not popping up as loading". Loop catches swallowed errors silently. Fake Acts: regex verified catching both Musk names — live run was almost certainly cached pre-round-3 JS (Pages max-age=600); index.html now cache-busts app.js/styles.css ?v=25.
+## Fixes
+1. LOADING: "Right is thinking… searching sources/writing/retrying" bubble from turn start (evidence included), fact-checker equivalent, auto-scroll on create/update, avatar pulse animation.
+2. TIMEOUTS: client chat 90s, audit 60s, evidence 25s, wiki/crossref 8s (AbortController, mid-stream too) + one auto-retry on timeout/network/5xx, then visible error bubble and loop continues. Relay fetchT timeouts on all upstream calls (Gemini/Groq 45s headers, draft 30s, searches 10-12s, claim extraction 20s, auth 10s); Groq timeout falls to next model/502.
+3. LOOP NEVER DIES SILENTLY: per-turn catches post system bubble + continue; whole-loop catch posts error + Continue resume hint.
+4. Fake Acts strip UNCONDITIONAL on final output (cleanTurnText + strip before any bracket/points handling), grammar "policy is this, which…".
+5. Auditor grading: A neutral primary only (peer-reviewed, CBO/BLS/Census, court); elected-official press release/report + partisan think tank = C max (relay prompt + client persona).
+6. CBPP F: relay searches debater's cited titles exact-quoted FIRST and merges ahead of claim searches; prompt: F only if cited-title check also finds nothing/contradicts, else Unverified/D "could not retrieve".
+7. Bonus: chatComplete cumulative-stream duplication in partials fixed (cloud passes cumulative, chatComplete appended).
+## Tests
+- node --check OK; test-v5 ALL PASS; test-deep ALL PASS (+17 round-5 checks: simulated hanging fetch timeout+retry x2, thinking bubble lifecycle, loop finishes with all turns failing, Musk Acts, cumulative partials).
+## Relay
+- YES one redeploy (timeouts + auditor rubric + cited-title check), batched with any undeployed earlier relay.
+## Remaining weaknesses
+- Pause during a hung turn: interrupt aborts fetch, error bubble posts, loop continues to next speaker (pause takes effect at next waitWhilePaused).
+- Live disconnect reproduction unverified until redeploy + ?v=25 refresh + 5-round run.

@@ -195,3 +195,9 @@ body { max-width: 1120px; padding-left: 252px; }
   .askbar input { min-width: 0; flex: 1 1 60%; }
   .next-btn { padding: 10px 22px; }
 }
+
+/* round 5: visible loading — thinking bubble + avatar pulse */
+.bubble .thinking { color: var(--muted); font-style: italic; animation: thinkingPulse 1.2s ease-in-out infinite; }
+@keyframes thinkingPulse { 50% { opacity: 0.45; } }
+.avatar.active { animation: avatarPulse 1.2s ease-in-out infinite; }
+@keyframes avatarPulse { 50% { box-shadow: 0 0 0 5px rgba(91,141,239,.30); } }

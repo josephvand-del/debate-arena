@@ -14,7 +14,7 @@ check('auditor single-model (consistency)', relay.includes('geminiStream(auditMe
 check('parallel claim searches', relay.includes('Promise.all(queries.map'));
 // richText behaviour via VM
 function makeEl(){ const el={children:[],_l:{},style:{},dataset:{},value:'',textContent:'',classList:{add(){},remove(){},toggle(){},contains(){return false}},addEventListener(){},appendChild(c){el.children.push(c);return c},remove(){},querySelector(){return makeEl()},focus(){}}; let h=''; Object.defineProperty(el,'innerHTML',{get(){return h},set(v){h=v}}); return el; }
-const els={}; const sandbox={console,setTimeout,clearTimeout,URLSearchParams,TextDecoder,
+const els={}; const sandbox={console,setTimeout,clearTimeout,URLSearchParams,TextDecoder,AbortController,
  document:{querySelector(s){return els[s]||(els[s]=makeEl())},createElement(){return makeEl()},readyState:'complete',addEventListener(){}},
  localStorage:{getItem(){return null},setItem(){},removeItem(){}},
  navigator:{}, location:{hash:'',href:'https://x/',pathname:'/',search:''}, history:{replaceState(){}},
@@ -42,7 +42,7 @@ const cleaned=DA.cleanAudit(essay);
 check('auditor preamble+essay stripped, sources kept', cleaned.startsWith('Claim:') && !cleaned.includes('Context and Nuance') && cleaned.includes('Sources checked:'), cleaned);
 check('opening-turn strawman guard present', src.includes('OPENING TURN') && src.includes('openingStrawman'));
 check('stance check in evidence rules', src.includes('STANCE CHECK'));
-check('rejected text decided before bubble render', src.indexOf('[Turn rejected') < src.indexOf("div.innerHTML = '<span class=\"who\">' + esc(PERSONAS[speaker].label) + '</span>' + richText(text);\n  }\n  debate.transcript.push({ speaker: speaker"));
+check('rejected text decided before bubble render', src.indexOf('[Turn rejected') < src.indexOf('debate.transcript.push({ speaker: speaker'));
 check('auditor budget 1600 relay', relay.includes('auditMessages, 0.2, 1600'));
 check('auditor strict format relay', relay.includes('STRICT OUTPUT FORMAT'));
 check('saved list error != empty', src.includes('Saved debates could not load'));
@@ -77,7 +77,7 @@ check('unsupported precise stat flagged, snippet stat ok, year ok',
 const statusAudit = DA.cleanAudit('Claim: "x"\nStatus: Supported\nEvidence:** The abstract states y [1].\n---\n### Claim 2: Shifts\nClaim: "z"\nStatus: Unverified\nEvidence: not present.\nSources checked:\n[1] T');
 check('Status/Evidence audit normalized', statusAudit.includes('Verdict: Supported') && statusAudit.includes('Verdict: Unverified') && !statusAudit.includes('Status:') && !statusAudit.includes('Evidence:') && !statusAudit.includes('###') && statusAudit.includes('Sources checked:'), statusAudit);
 check('evidence requires snippet text', src.includes("String(h.snippet || '').trim().length >= 40") && src.includes('snippetUrls'));
-check('one failed turn cannot kill run', src.includes("try { await speakTurn('left'); } catch (e) {}") && src.includes("try { await auditTurn('right'); } catch (e) {}"));
+check('one failed turn cannot kill run, never silent', src.includes("await speakTurn('left'); } catch (e) { addBubble") && src.includes("await auditTurn('right'); } catch (e) { addBubble") && src.includes('tap Continue debate to resume'));
 // full auto-run: 5 rounds, no arrow, exact counts
 {
   const longPoint = 'Point 1:\n\n' + 'Evidence matters here and the policy works for working families across the country today. '.repeat(6) + '\n\nSo our policy is to act on this evidence now.';
@@ -133,5 +133,68 @@ check('relay auditor verbatim + opinion', relay.includes('VERBATIM') && relay.in
   sandbox.fetch = origFetch;
 }
 
+// ---- round 5: disconnect — loading, timeouts, loop resilience, fake Acts ----
+check('thinking label names speaker+phase', DA.thinkingLabel('right','searching sources') === 'Right is thinking… searching sources' && DA.thinkingLabel('middle','checking sources').startsWith('Fact-checker is thinking'));
+check('loading bubble set before evidence fetch', src.indexOf("setBubbleThinking(div, speaker, 'searching sources')") < src.indexOf('evidence = await fetchEvidence(speaker)'));
+check('audit thinking bubble', src.includes("setBubbleThinking(div, 'middle', 'checking sources')"));
+check('timeouts wired chat90/audit60/evidence25', src.includes("debateTimeout('chat', 90000)") && src.includes("debateTimeout('audit', 60000)") && src.includes("debateTimeout('evidence', 25000)"));
+check('relay upstream timeouts', (relay.match(/fetchT\(/g)||[]).length >= 8 && relay.includes('Groq timed out'));
+check('auditor partisan cap C, A neutral only', relay.includes('grades C AT MOST, never A') && relay.includes('A ONLY for neutral primary'));
+check('auditor checks cited title before F', relay.includes('citedTitles') && relay.includes('grade F only if that check also finds nothing'));
+const musk = "So my side's policy is the Federal Ethics Reform Act, which permanently bans billionaires. So my side's policy is the Special Employee Accountability Act, which strips authority.";
+check('Musk fake Acts detected', DA.inventedActNames(musk,'warren report musk').length === 2, DA.inventedActNames(musk,''));
+check('Musk fake Acts stripped unconditional', !/Ethics Reform Act|Accountability Act/.test(DA.stripInventedActs(musk,'')) && DA.stripInventedActs(musk,'').includes('policy is this, which'));
+check('strip unconditional in speakTurn final', src.includes('Fake-Act strip is UNCONDITIONAL') && src.indexOf('text = stripInventedActs(cleanTurnText(text), evidence);') < src.indexOf("if (text && text[0] !== '[')"));
+// simulated hang: cloud fetch never resolves -> timeout + one retry -> error, fast
+{
+  sandbox.window.__debateTimeouts = { chat: 60, audit: 60 };
+  let calls = 0;
+  const origFetch = sandbox.fetch;
+  sandbox.fetch = (url, opts) => { calls++; return new Promise((res, rej) => {
+    if (opts && opts.signal) opts.signal.addEventListener('abort', () => rej(new Error('aborted')));
+  }); };
+  const t0 = Date.now();
+  let err = null;
+  try { await DA.cloudEngine.chat([{role:'user',content:'x'}], null, {}); } catch (e) { err = e; }
+  check('hanging cloud chat times out + retries once', !!err && err.isTimeout === true && calls === 2 && Date.now()-t0 < 5000, {err: err && err.message, calls});
+  calls = 0; err = null;
+  try { await DA.cloudFactCheck('left', 'Point 1: claim [Source: T](https://t.example)', null); } catch (e) { err = e; }
+  check('hanging fact-check times out + retries once', !!err && err.isTimeout === true && calls === 2, {err: err && err.message, calls});
+  sandbox.fetch = origFetch;
+  sandbox.window.__debateTimeouts = undefined;
+}
+// loading bubble lifecycle + loop continues after every turn fails
+{
+  let release;
+  sandbox.window.__mockEngine = { chat: () => new Promise(r => { release = () => r('Point 1:\n\n' + 'Working families need evidence based policy that actually helps people every single day here. '.repeat(6) + '\n\nSo our policy is to act.'); }), interrupt(){} };
+  DA.debate.topic='loading test'; DA.debate.transcript=[]; DA.debate.running=true; DA.debate.stopping=false; DA.debate.paused=false; DA.debate.pointsPerTurn=1; DA.debate.runId++;
+  const before = (els['#transcript'] ? els['#transcript'].children.length : 0);
+  const turnP = DA.speakTurn('right');
+  await new Promise(r=>setTimeout(r,30));
+  const kids = els['#transcript'].children;
+  const bubble = kids[kids.length-1];
+  check('Right thinking bubble visible during turn', kids.length === before+1 && bubble.innerHTML.includes('Right is thinking'), bubble && bubble.innerHTML);
+  release();
+  const txt = await turnP;
+  check('thinking replaced by streamed/final text', txt.includes('Point 1:') && !bubble.innerHTML.includes('is thinking'), bubble.innerHTML.slice(0,120));
+}
+{
+  sandbox.window.__mockEngine = { chat: async () => { throw new Error('server hung up'); }, interrupt(){} };
+  DA.debate.topic='failure test'; DA.debate.transcript=[]; DA.debate.round=0; DA.debate.maxRounds=2;
+  DA.debate.pointsPerTurn=1; DA.debate.running=true; DA.debate.stopping=false; DA.debate.paused=false; DA.debate.runId++;
+  await DA.debateLoop();
+  const sp = DA.debate.transcript.map(e=>e.speaker+':'+e.text.slice(0,30));
+  check('loop continues + finishes despite all turns failing', DA.debate.round===2 && DA.debate.running===false &&
+    DA.debate.transcript[DA.debate.transcript.length-1].text.includes('finished after 2 rounds'), sp);
+  check('failures visible, not silent', DA.debate.transcript.some(e=>e.text.includes('could not answer')));
+}
+
+
+{
+  const partials=[];
+  sandbox.window.__mockEngine={chat:async(msgs,onToken)=>{onToken('Hello ');onToken('Hello world');onToken('Hello world again');return 'Hello world again';},interrupt(){}};
+  const final=await DA.chatComplete('sys',[{role:'user',content:'x'}],{onToken:p=>partials.push(p)});
+  check('cumulative stream not duplicated in partials', final==='Hello world again' && partials[2]==='Hello world again', partials);
+}
 console.log(failures.length?'\nFAILURES: '+failures.join(', '):'\nALL PASS');
 process.exit(failures.length?1:0);

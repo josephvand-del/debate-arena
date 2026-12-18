@@ -34,9 +34,9 @@ async function requireUser(req: Request): Promise<boolean> {
   const auth = req.headers.get("authorization") || "";
   if (!auth.startsWith("Bearer ") || auth.length < 60) return false;
   try {
-    const r = await fetch(`${SB_URL}/auth/v1/user`, {
+    const r = await fetchT(`${SB_URL}/auth/v1/user`, {
       headers: { apikey: SB_ANON, Authorization: auth },
-    });
+    }, 10000);
     if (!r.ok) return false;
     const u = await r.json();
     return !!(u && u.id);
@@ -45,17 +45,24 @@ async function requireUser(req: Request): Promise<boolean> {
   }
 }
 
+// Nothing upstream may hang forever: abort if headers don't arrive in time.
+async function fetchT(url: string, init: RequestInit = {}, ms = 30000): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try { return await fetch(url, { ...init, signal: ctrl.signal }); }
+  finally { clearTimeout(timer); }
+}
 const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
 async function geminiStream(messages: unknown[], temperature: number, maxTokens: number): Promise<Response | null> {
   const key = Deno.env.get("GEMINI_API_KEY");
   if (!key) return null;
   for (const model of GEMINI_MODELS) {
     try {
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
+      const r = await fetchT("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true }),
-      });
+      }, 45000);
       if (r.ok && r.body) return new Response(r.body, { headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
     } catch { /* try next model */ }
   }
@@ -63,11 +70,11 @@ async function geminiStream(messages: unknown[], temperature: number, maxTokens:
 }
 async function groqDraft(key: string, messages: unknown[], temperature: number, maxTokens: number): Promise<string> {
   try {
-    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    const r = await fetchT("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
       body: JSON.stringify({ model: MODELS[0], messages, temperature, max_tokens: maxTokens, reasoning_effort: "low" }),
-    });
+    }, 30000);
     if (!r.ok) return "";
     const j = await r.json();
     return j.choices?.[0]?.message?.content || "";
@@ -92,11 +99,14 @@ async function groqStream(key: string, messages: unknown[], temperature: number,
   let lastStatus = 0;
   let lastText = "";
   for (const model of MODELS) {
-    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true, reasoning_effort: "low" }),
-    });
+    let r: Response;
+    try {
+      r = await fetchT("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: true, reasoning_effort: "low" }),
+      }, 45000);
+    } catch { lastStatus = 504; lastText = "Groq timed out"; continue; }
     if (r.ok && r.body) {
       return new Response(r.body, { headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
     }
@@ -115,11 +125,11 @@ type Hit = { title: string; url: string; snippet: string };
 async function tavilySearch(query: string): Promise<Hit[]> {
   const key = Deno.env.get("TAVILY_API_KEY");
   if (!key) return [];
-  const r = await fetch("https://api.tavily.com/search", {
+  const r = await fetchT("https://api.tavily.com/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api_key: key, query, max_results: 5, search_depth: "basic" }),
-  });
+  }, 12000);
   if (!r.ok) return [];
   const j = await r.json();
   return (j.results || []).map((x: { title?: string; url?: string; content?: string }) => ({
@@ -127,9 +137,9 @@ async function tavilySearch(query: string): Promise<Hit[]> {
   }));
 }
 async function wikiSearch(query: string): Promise<Hit[]> {
-  const r = await fetch(
+  const r = await fetchT(
     `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=3&format=json`,
-    { headers: { "User-Agent": "DebateArena/1.0 (fact-check)" } },
+    { headers: { "User-Agent": "DebateArena/1.0 (fact-check)" } }, 10000,
   );
   if (!r.ok) return [];
   const j = await r.json();
@@ -140,9 +150,9 @@ async function wikiSearch(query: string): Promise<Hit[]> {
   }));
 }
 async function crossrefSearch(query: string): Promise<Hit[]> {
-  const r = await fetch(
+  const r = await fetchT(
     `https://api.crossref.org/works?query=${encodeURIComponent(query)}&rows=3&select=title,URL,published`,
-    { headers: { "User-Agent": "DebateArena/1.0 (fact-check)" } },
+    { headers: { "User-Agent": "DebateArena/1.0 (fact-check)" } }, 10000,
   );
   if (!r.ok) return [];
   const j = await r.json();
@@ -155,11 +165,11 @@ async function crossrefSearch(query: string): Promise<Hit[]> {
 async function exaSearch(query: string): Promise<Hit[]> {
   const key = Deno.env.get("EXA_API_KEY");
   if (!key) return [];
-  const r = await fetch("https://api.exa.ai/search", {
+  const r = await fetchT("https://api.exa.ai/search", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": key },
     body: JSON.stringify({ query, numResults: 5, contents: { highlights: true } }),
-  });
+  }, 12000);
   if (!r.ok) return [];
   const j = await r.json();
   return (j.results || []).map((h: { title?: string; url?: string; highlights?: string[]; text?: string }) => ({
@@ -244,8 +254,10 @@ const AUDITOR =
   "based ONLY on the web search results provided — Supported only if a result actually states the same number or fact, " +
   "Contradicted only if a result states a materially different number, otherwise Unverified; " +
   "(3) cite the result like [1] and quote the exact supporting words from it; " +
-  "(4) grade the debater's cited source A (primary/official/peer-reviewed and it supports the claim) to F (invented, " +
-  "unnamed, or does not support the claim) — a real-sounding source name with no matching result is an F, say so plainly. " +
+  "(4) grade the debater's cited source: A ONLY for neutral primary sources — peer-reviewed studies, official statistics/data agencies (CBO, BLS, Census), court records — that support the claim; " +
+  "B reputable news citing primary data; C opinion/secondary summary AND any advocacy source: an elected official's press release or report, a campaign, or a partisan think tank grades C AT MOST, never A, however official it looks — it is one side arguing its case; " +
+  "D partisan blog/social/unnamed; F invented, unnamed, or does not support the claim. " +
+  "Before grading F for a missing source, check the debater's cited title/URL in the results (cited sources are searched by exact title and listed first): grade F only if that check also finds nothing matching or the found source contradicts the claim; if the cited source simply could not be retrieved, verdict Unverified and grade D saying so, not F. " +
   "Ignore search results that are ads, stock tips, social posts, or off-topic; name them as junk evidence if they are all you got. " +
   "Never fill gaps from your own knowledge. End with one line: \"Verdict: ...\" naming the strongest and weakest claim. " +
   "Audit ONLY claims actually stated in the statement — never split one sentence into extra claims about implications, costs, or principles. " +
@@ -284,7 +296,7 @@ Deno.serve(async (req: Request) => {
     // search each, dedupe. Falls back to a single statement search.
     let queries: string[] = [];
     try {
-      const qr = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const qr = await fetchT("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify({
@@ -294,7 +306,7 @@ Deno.serve(async (req: Request) => {
             { role: "user", content: statement },
           ],
         }),
-      });
+      }, 20000);
       if (qr.ok) {
         const qj = await qr.json();
         const raw = qj.choices?.[0]?.message?.content || "[]";
@@ -305,8 +317,19 @@ Deno.serve(async (req: Request) => {
     if (!queries.length) {
       queries = [`${topic} ${statement.replace(/\[Source:[^\]]*\]/g, "")}`.replace(/\s+/g, " ").slice(0, 220)];
     }
+    // Check the debater's OWN cited sources directly by exact title first,
+    // so a real citation never grades F just because claim searches missed it.
+    const citedTitles: string[] = [];
+    statement.replace(/\[Source:\s*([^\]]+)\]/g, (_m: string, t: string) => { if (t.trim() && t.trim().toLowerCase() !== "no source") citedTitles.push(t.trim()); return _m; });
     const seen = new Set<string>();
     const hitsFound: Hit[] = [];
+    const citedBatches = await Promise.all(citedTitles.slice(0, 3).map((t) => webSearch(`"${t}"`).catch(() => [])));
+    for (const batch of citedBatches) {
+      for (const h of batch) {
+        const titleKey = h.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        if (h.url && !seen.has(h.url) && !seen.has(titleKey)) { seen.add(h.url); seen.add(titleKey); hitsFound.push(h); }
+      }
+    }
     const batches = await Promise.all(queries.map((q) => webSearch(q).catch(() => [])));
     for (const batch of batches) {
       for (const h of batch) {
