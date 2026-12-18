@@ -424,6 +424,28 @@ Deno.serve(async (req: Request) => {
   }
 
 
+
+  if (body.mode === "gambit-rank") {
+    // Gambit Mirror AI ranking (additive): deterministic closeness sort
+    // happens client-side; AI only re-ranks the top candidates.
+    const fen = String(body.fen || "").slice(0, 120);
+    const cands = Array.isArray(body.candidates) ? body.candidates.slice(0, 15) : [];
+    if (!fen || !cands.length) return json({ error: "fen and candidates required" }, 400);
+    const list = cands.map((c: Record<string, unknown>, i: number) =>
+      `${i + 1}. ${String(c.name || "?").slice(0, 80)} (${String(c.side || "?")} gambit, soundness ${Number(c.sound) || "?"}/5, ` +
+      `${c.exact ? "EXACT position match" : String(c.diff ?? "?") + " piece differences from line position"}, ` +
+      `line from there: ${String(c.rest || "").slice(0, 160)})`).join("\n");
+    const messages = [
+      { role: "system", content: "You are a chess opening coach. Given a position (FEN) and candidate gambits pre-sorted by position closeness, rank them best-first FOR THE SIDE TO MOVE to actually play from here. Weigh: exact match vs distance, soundness, trap potential vs club/family players, how forcing the line is. Be honest about unsound gambits. Output ONLY a JSON array, no other text: [{\"name\":\"<exact candidate name>\",\"reason\":\"<one plain sentence>\"}] including every candidate exactly once." },
+      { role: "user", content: `Position FEN: ${fen}\n\nCandidates (closeness order):\n${list}` },
+    ];
+    let raw = "";
+    try { raw = await geminiComplete(GEMINI_MODELS[0], messages, 0.2, 900); }
+    catch { raw = await groqComplete(key, MODELS[0], messages, 0.2, 900); }
+    const parsed = JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1));
+    if (!Array.isArray(parsed) || !parsed.length) return json({ error: "AI ranking unparseable" }, 502);
+    return json({ ranking: parsed.slice(0, 15) });
+  }
   if (body.mode === "judge") {
     const topic = String(body.topic || "").slice(0, 300);
     const transcript = String(body.transcript || "").slice(0, 30000);
