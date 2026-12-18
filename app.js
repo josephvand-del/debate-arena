@@ -176,7 +176,11 @@ function cleanAudit(text, statement) {
        .replace(/^Claim\s+\d+\s*:\s*/gm, 'Claim: ')
        .replace(/^Status:\s*/gm, 'Verdict: ')
        .replace(/^Evidence:\**\s*/gm, '')
-       .replace(/^\*\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1');
+       .replace(/^\*\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1')
+       .replace(/^(Verdict:\s*)+/gm, 'Verdict: ')
+       .replace(/^(Source grade:\s*)+/gm, 'Source grade: ')
+       .replace(/^(Claim:\s*)+/gm, 'Claim: ')
+       .replace(/^Verdict:\s*Verdict\b/gm, 'Verdict:');
   return filterAuditClaims((t.trim() + sources).trim(), statement);
 }
 
@@ -266,6 +270,89 @@ function unsupportedNumbers(text, evidence) {
     return m;
   });
   return out;
+}
+
+/* ---- round 6: novelty, definitions, stance, quota ---- */
+var CONTENT_STOP = {the:1,and:1,for:1,that:1,this:1,with:1,from:1,they:1,their:1,said:1,says:1,policy:1,point:1,source:1,evidence:1,shows:1,show:1,our:1,your:1,are:1,was:1,were:1,has:1,have:1,not:1,but:1,who:1,will:1,would:1,can:1,into:1,than:1,then:1,its:1,it:1,of:1,to:1,in:1,on:1,a:1,an:1,is:1,be:1,by:1,as:1,at:1,or:1,if:1,so:1,we:1,he:1,she:1,his:1,her:1,more:1,most:1,when:1,what:1,which:1,while:1,because:1,about:1,over:1,under:1,per:1,one:1,two:1};
+function contentWordSet(text) {
+  var set = {};
+  String(text||'').replace(/\[Source:[^\]]+\]\([^)]*\)/g,' ').toLowerCase().split(/[^a-z0-9]+/).forEach(function(w){
+    if (w.length >= 4 && !CONTENT_STOP[w] && !/^\d+$/.test(w)) set[w] = 1;
+  });
+  return set;
+}
+/* Arguments already made, one line per point, both sides — fed to the
+   debater so late rounds open new ground instead of restating round 1. */
+function argumentsAlreadyMade() {
+  var lines = [];
+  debate.transcript.forEach(function (e) {
+    if (e.speaker !== 'left' && e.speaker !== 'right') return;
+    var clean = String(e.text).replace(/\[Source:[^\]]+\]\([^)]*\)/g, '').replace(/\s+/g, ' ');
+    var parts = clean.split(/Point\s+\d+\s*[:.]/).slice(1);
+    if (!parts.length) parts = [clean];
+    parts.forEach(function (part) {
+      var first = part.trim().split(/(?<=[.!?])\s/)[0] || '';
+      if (first.length > 25) lines.push(PERSONAS[e.speaker].label + ': ' + trimText(first, 160));
+    });
+  });
+  return lines.slice(-16);
+}
+/* Overlap of a new turn with the speaker's OWN prior turns (containment
+   of the smaller word set). High overlap = restating, retry for novelty. */
+function turnOverlap(text, speaker) {
+  var mine = contentWordSet(text);
+  var mineKeys = Object.keys(mine);
+  if (mineKeys.length < 15) return 0;
+  var worst = 0;
+  debate.transcript.forEach(function (e) {
+    if (e.speaker !== speaker) return;
+    var prior = contentWordSet(e.text);
+    var priorKeys = Object.keys(prior);
+    if (priorKeys.length < 15) return;
+    var shared = mineKeys.filter(function (w) { return prior[w]; }).length;
+    var containment = shared / Math.min(mineKeys.length, priorKeys.length);
+    if (containment > worst) worst = containment;
+  });
+  return worst;
+}
+var LOADED_TERMS = ['evil','corrupt','corruption','deserved','deserve','stupid','inhumane','tyrant','dictator','fascist','socialist','communist','racist','sexist','greedy','lazy','dangerous','stupid','inhuman','monster','criminal','traitor','hero','saint','genius'];
+function loadedTerm(topic) {
+  var t = ' ' + String(topic||'').toLowerCase().replace(/[^a-z ]+/g,' ') + ' ';
+  for (var i = 0; i < LOADED_TERMS.length; i++) if (t.indexOf(' ' + LOADED_TERMS[i] + ' ') !== -1) return LOADED_TERMS[i];
+  return null;
+}
+function definesTerm(text, term) {
+  if (!term) return true;
+  var t = String(text||'').slice(0, 700).toLowerCase();
+  var re = new RegExp('(by\\s+["\']?' + term + '["\']?\\s+(i|we)\\s+mean|' + term + '\\s+(means|is when|is a person|is someone|is using|is putting)|define\\s+["\']?' + term + '|definition of\\s+["\']?' + term + ')');
+  return re.test(t);
+}
+/* Advocacy sources have a known stance. Citing the OTHER side's advocacy
+   source is only legitimate framed as "even their source admits...". */
+var ADVOCACY_STANCE = [
+  { re: /oxfam|thenation\.com|the nation\b|institute for policy studies|economic policy institute|center on budget and policy priorities|cbpp|common dreams|jacobin|mother jones|american prospect/i, side: 'left' },
+  { re: /heritage\.org|heritage foundation|american enterprise institute|\baei\b|bush center|george w\. bush institute|cato institute|ethics & public policy center|lozier|daily wire|federalist/i, side: 'right' }
+];
+function stanceViolations(text, speaker) {
+  var out = [];
+  var framed = /\b(even (their|the other side'?s|that) (own )?source|their own (source|report|data) (admits|concedes|shows)|by their own (numbers|admission))\b/i.test(String(text||''));
+  if (framed) return out;
+  String(text||'').replace(/\[Source:\s*([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, function (m, title, url) {
+    ADVOCACY_STANCE.forEach(function (a) {
+      if (a.side !== speaker && (a.re.test(title) || a.re.test(url)) && out.indexOf(title.trim()) === -1) out.push(title.trim());
+    });
+    return m;
+  });
+  return out;
+}
+/* Rough quota accounting for one debate, logged at finish + in export.
+   Estimates only — provider dashboards are the truth. */
+function quotaEstimate() {
+  var st = debate.stats || {};
+  var turns = st.turns || 0, audits = st.audits || 0, evidence = st.evidenceSearches || 0;
+  return 'Usage this debate (estimate): ' + turns + ' debater turns (Groq draft + Gemini final each), ' +
+    audits + ' fact-checks (Gemini + 1 Groq claim-extract each), ' + evidence +
+    ' evidence searches (Exa+Tavily+OpenAlex+Semantic Scholar per search).';
 }
 function trimText(s, n) {
   s = String(s || '');
@@ -644,14 +731,26 @@ function setActiveAvatar(speaker) {
    these, with their real links. No evidence = argue without numbers. */
 function evidenceScore(h) {
   var u = String(h.url || '').toLowerCase(), t = String(h.title || '').toLowerCase();
-  var score = Math.min(300, String(h.snippet || '').length) / 100;
-  if (/\.gov\b|\.edu\b|doi\.org|pubmed|oecd|cbo\.gov|bls\.gov|census/.test(u)) score += 5;
-  if (/journal|study|research|report|statistics|data/.test(t)) score += 2;
+  var score = Math.min(600, String(h.snippet || '').length) / 100;
+  // Primary/official/data first: filings, statistics agencies, courts.
+  if (/sec\.gov|federalreserve\.gov|bls\.gov|cbo\.gov|census\.gov|gao\.gov|supremecourt\.gov|courtlistener|pacer|fred\.stlouisfed/.test(u)) score += 10;
+  else if (/\.gov\b/.test(u)) score += 8;
+  if (/doi\.org|pubmed|oecd|nber\.org|\.edu\b/.test(u)) score += 7;
+  if (/journal|study|research|report|statistics|data|filing|dataset|survey/.test(t)) score += 2;
+  // Advocacy/commentary below primary data (still usable, graded C).
+  if (/oxfam|heritage\.org|aei\.org|cato\.org|thenation|jacobin|commondreams|epi\.org|cbpp|americanprospect|dailywire|thefederalist/.test(u)) score -= 3;
   if (/facebook|instagram|twitter|x\.com|reddit|medium|substack|opinion/.test(u + t)) score -= 5;
   return score;
 }
-async function fetchEvidence(speaker, variant) {
+var EVIDENCE_ANGLES = ['labor workers wages jobs', 'environment climate health effects', 'tax revenue fiscal cost data', 'competition markets consumers prices', 'speech platform moderation rights', 'government contracts subsidies oversight'];
+async function fetchEvidence(speaker, variant, internalPrefetch) {
   if (typeof fetch === 'undefined') return '';
+  var cacheKey = speaker + '|' + debate.transcript.length + '|' + (variant ? 'v' : 'n');
+  if (!variant && !internalPrefetch && debate.evidenceCache && debate.evidenceCache.key === cacheKey) {
+    var cached = await debate.evidenceCache.promise;
+    if (cached) { debate.lastEvidenceHits = cached.hits; return cached.text; }
+  }
+  debate.stats = debate.stats || {}; debate.stats.evidenceSearches = (debate.stats.evidenceSearches || 0) + 1;
   var lastOther = '';
   for (var i = debate.transcript.length - 1; i >= 0; i--) {
     var e = debate.transcript[i];
@@ -659,9 +758,13 @@ async function fetchEvidence(speaker, variant) {
   }
   var cleanTopic = debate.topic.replace(/\b(good thing|bad thing|good or bad|should we|is it|was it|are they)\b/gi, ' ').replace(/\s+/g, ' ').trim();
   var sideTerms = speaker === 'left' ? 'progressive policy supporting evidence news analysis' : 'conservative policy supporting evidence news analysis';
+  // Rotate the evidence angle by round so late rounds search new ground
+  // (labor, environment, tax, markets...) instead of re-finding round 1.
+  var angle = debate.round >= 2 ? EVIDENCE_ANGLES[(debate.round - 2) % EVIDENCE_ANGLES.length] : '';
+  var primaryTerms = 'official data statistics filing report';
   var q = variant
-    ? (cleanTopic + ' ' + sideTerms + ' study findings').replace(/\s+/g, ' ').slice(0, 180)
-    : (cleanTopic + ' research data evidence ' + sideTerms + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '').slice(0, 60)).replace(/\s+/g, ' ').slice(0, 180);
+    ? (cleanTopic + ' ' + sideTerms + ' ' + angle + ' study findings ' + primaryTerms).replace(/\s+/g, ' ').slice(0, 200)
+    : (cleanTopic + ' research data evidence ' + sideTerms + ' ' + angle + ' ' + primaryTerms + ' ' + lastOther.replace(/\[Source:[^\]]*\]/g, '').slice(0, 50)).replace(/\s+/g, ' ').slice(0, 200);
   var usedUrls = [];
   debate.transcript.forEach(function (e) {
     String(e.text).replace(/\((https?:\/\/[^)\s]+)\)/g, function (m, u) { usedUrls.push(u); return m; });
@@ -733,10 +836,33 @@ async function fetchEvidence(speaker, variant) {
   }
   hits.sort(function (a, b) { return evidenceScore(b) - evidenceScore(a); });
   hits = hits.slice(0, 6);
+  // Longer snippets for the top hits: more verifiable text per citation.
+  hits.forEach(function (h, i) { h.snippet = String(h.snippet || '').slice(0, i < 3 ? 900 : 450); });
   debate.lastEvidenceHits = hits;
   if (!hits.length) { debate.lastEvidenceHits = []; return 'VERIFIED SOURCES: none found for this turn. Make your point WITHOUT statistics or named studies — argue the principle and use a concrete everyday example instead. Do not invent a source.'; }
-  return 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number. STANCE CHECK: only use a source whose snippet conclusion supports YOUR side; if a snippet proves the other side, skip it silently — never cite evidence against yourself. If none support you, argue principle without statistics.\n' +
+  var evidenceText = 'VERIFIED SOURCES for this turn — these are real pages. Rules: every statistic or study you mention MUST come from these snippets, quoted accurately; cite as [Source: TITLE](URL) using the exact title and URL given; never cite anything not in this list; if a snippet has no number you need, argue without that number. STANCE CHECK: only use a source whose snippet conclusion supports YOUR side; if a snippet proves the other side, skip it silently — never cite evidence against yourself. If none support you, argue principle without statistics.\n' +
     hits.map(function (h, i) { return '[' + (i + 1) + '] ' + h.title + ' — ' + h.url + '\n' + h.snippet; }).join('\n');
+  if (!variant) debate.evidenceCache = { key: cacheKey, promise: Promise.resolve({ text: evidenceText, hits: hits }) };
+  return evidenceText;
+}
+/* Prefetch next speaker's evidence while the fact-checker runs, so the
+   turn starts writing immediately. Cache key includes transcript length;
+   speakTurn only uses it if nothing changed underneath. */
+function prefetchEvidence(speaker) {
+  if (activeEngine !== 'cloud' || !authSession) return;
+  var key = speaker + '|' + (debate.transcript.length + 1) + '|n';
+  if (debate.evidenceCache && debate.evidenceCache.key === key) return;
+  var savedLen = debate.transcript.length;
+  debate.evidenceCache = { key: key, promise: (async function () {
+    // fetchEvidence keys its own cache on current length; run it after the
+    // audit bubble lands by waiting a tick-loop until length grows.
+    for (var i = 0; i < 600 && debate.transcript.length === savedLen && debate.running; i++) {
+      await new Promise(function (r) { setTimeout(r, 200); });
+    }
+    if (!debate.running) return null;
+    var text = await fetchEvidence(speaker, false, true);
+    return { text: text, hits: debate.lastEvidenceHits || [] };
+  })() };
 }
 async function speakTurn(speaker) {
   if (!debate.running || debate.stopping) return null;
@@ -760,13 +886,18 @@ async function speakTurn(speaker) {
   var noEvidence = !evidence || evidence.indexOf('none found') !== -1;
   var opponent = speaker === 'left' ? 'right' : 'left';
   var isOpening = !debate.transcript.some(function (e) { return e.speaker === opponent; });
+  debate.stats = debate.stats || {}; debate.stats.turns = (debate.stats.turns || 0) + 1;
   var bestText = '';
   var lastReasons = '';
+  var priorArgs = argumentsAlreadyMade();
+  var term = loadedTerm(debate.topic);
   var askedAtStart = debate.pendingQuestion;
   for (var attempt = 0; attempt < 3; attempt++) {
   try {
     var hist = buildHistoryMessages(speaker);
     if (evidence) hist.push({ role: 'user', content: evidence });
+    if (priorArgs.length) hist.push({ role: 'user', content: 'ARGUMENTS ALREADY MADE in this debate:\n' + priorArgs.join('\n') + '\nNOVELTY RULE: your turn must open NEW ground — a new angle or evidence domain (labor, environment, tax specifics, markets/consumers, speech/platform, government oversight) not covered above. Restating an argument above in new words fails. Rebut their last point, then advance a NEW one.' });
+    if (isOpening && term) hist.push({ role: 'user', content: 'DEFINE THE TERM: the topic uses the loaded word "' + term + '". In your first paragraph, define it for YOUR side in one sentence, exactly like: By "' + term + '" I mean ... — then argue whether it applies. The other side will define it their way; the clash over the definition is part of the debate.' });
     if (isOpening) hist.push({ role: 'user', content: 'OPENING TURN: your opponent has NOT spoken yet. This is your opening case. NEVER write "They say", "They claim", or rebut a claim nobody made. Paragraph 1 states YOUR position and why it matters; paragraph 2 the evidence; paragraph 3 your policy in plain words (never an invented Act/bill name).' });
     hist.push({ role: 'user', content: 'FINAL INSTRUCTION, overrides everything above: Make EXACTLY ' + debate.pointsPerTurn + ' point' + (debate.pointsPerTurn === 1 ? '' : 's') + ' this turn. ' + (debate.pointsPerTurn === 1 ? 'ONE point only. Do not write Point 2. Stop after the first point. ' : 'Stop after Point ' + debate.pointsPerTurn + '. ') + 'Number each point like "Point 1:". Cite ONLY the VERIFIED SOURCES above, exactly as [Source: TITLE](URL) with the real link. A citation without a link from that list is forbidden. Every number you use MUST appear in those snippets exactly — no embellished statistics. Never invent an Act/Initiative/bill name; say \'So our policy is to...\'. If both sides agree on the moral point, debate the RESPONSE: your response policy versus theirs, and attack theirs — agreement alone fails.' });
     if (attempt > 0) hist.push({ role: 'user', content: 'Your last attempt broke the rules' + (lastReasons ? ' (' + lastReasons + ')' : '') + '. Redo it: EXACTLY ' + debate.pointsPerTurn + ' point(s) numbered Point 1: to Point ' + debate.pointsPerTurn + ': and no more, three short paragraphs each (their claim, the evidence, your policy in plain words — no invented Act names), each cited [Source: TITLE](URL) copied from the VERIFIED SOURCES list, and every number copied exactly from a snippet or removed.' });
@@ -805,6 +936,11 @@ async function speakTurn(speaker) {
   if (/no source/i.test(rawText)) reasons.push('placeholder "no source" citation forbidden — cite a VERIFIED SOURCE or argue principle with no citation');
   if (hasTruncatedCitation(rawText)) reasons.push('truncated citation — finish the turn cleanly within the limit');
   if (isAgreementOnly(text)) reasons.push('agreement-only turn — pivot to your side\'s RESPONSE policy and attack theirs');
+  var overlap = turnOverlap(text, speaker);
+  if (overlap > 0.5) reasons.push('repeating your earlier argument (' + Math.round(overlap * 100) + '% overlap) — open a NEW angle/evidence domain not used yet');
+  var stanceBad = stanceViolations(text, speaker);
+  if (stanceBad.length) reasons.push('citing the other side\'s advocacy source against yourself: ' + stanceBad.join(', ') + ' — drop it, or frame it explicitly as "even their own source admits..."');
+  if (isOpening && term && !definesTerm(text, term)) reasons.push('define "' + term + '" for your side in the first paragraph: By "' + term + '" I mean ...');
   lastReasons = reasons.join('; ');
   if (!reasons.length) break;
   if (attempt < 2 && div) setBubbleThinking(div, speaker, 'retrying — fixing: ' + lastReasons.slice(0, 80));
@@ -857,6 +993,7 @@ async function auditTurn(speaker) {
     box.appendChild(div);
     setBubbleThinking(div, 'middle', 'checking sources');
   }
+  debate.stats = debate.stats || {}; debate.stats.audits = (debate.stats.audits || 0) + 1;
   var text = '';
   var run = debate.runId;
   try {
@@ -925,6 +1062,7 @@ async function debateLoop() {
     try { await speakTurn('left'); } catch (e) { addBubble({ speaker: 'system', text: 'Left turn hit a problem (' + (e && e.message ? e.message : e) + ') — continuing to the next speaker.' }); }
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
+    prefetchEvidence('right');
     if (!lastTurnRejected('left')) { try { await auditTurn('left'); } catch (e) { addBubble({ speaker: 'system', text: 'Fact-check hit a problem (' + (e && e.message ? e.message : e) + ') — continuing.' }); } }
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
@@ -932,6 +1070,7 @@ async function debateLoop() {
     try { await speakTurn('right'); } catch (e) { addBubble({ speaker: 'system', text: 'Right turn hit a problem (' + (e && e.message ? e.message : e) + ') — continuing to the next round.' }); }
     if (!debate.running || debate.stopping) break;
     await waitWhilePaused();
+    if (debate.round < debate.maxRounds) prefetchEvidence('left');
     if (!lastTurnRejected('right')) { try { await auditTurn('right'); } catch (e) { addBubble({ speaker: 'system', text: 'Fact-check hit a problem (' + (e && e.message ? e.message : e) + ') — continuing.' }); } }
     saveState();
   }
@@ -944,7 +1083,7 @@ async function debateLoop() {
   }
   if (debate.running && !debate.stopping) {
     debate.running = false;
-    addBubble({ speaker: 'system', text: 'Debate finished after ' + debate.round + ' round' + (debate.round === 1 ? '' : 's') + '. Enter a new topic, ask a question, or Continue debate for more rounds.' });
+    addBubble({ speaker: 'system', text: 'Debate finished after ' + debate.round + ' round' + (debate.round === 1 ? '' : 's') + '. Enter a new topic, ask a question, or Continue debate for more rounds. ' + quotaEstimate() });
   }
   setActiveAvatar(null);
   updateControlButtons();
@@ -969,6 +1108,8 @@ async function startDebate() {
   debate.round = 0;
   debate.transcript = [];
   debate.chatId = null;
+  debate.stats = {};
+  debate.evidenceCache = null;
   debate.pendingQuestion = carriedQuestion;
   debate.stopping = false;
   debate.runId += 1;
@@ -1049,8 +1190,20 @@ function continueDebate() {
   debateLoop();
 }
 function exportDebate() {
-  var lines = ['Debate: ' + debate.topic, ''];
-  debate.transcript.forEach(function (e) { lines.push((PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker) + ': ' + e.text, ''); });
+  var lines = ['# Debate Arena transcript', '', 'Topic: ' + debate.topic,
+    'Rounds: ' + debate.round + ' · Points per turn: ' + debate.pointsPerTurn,
+    'Exported: ' + new Date().toISOString().slice(0, 10), quotaEstimate(), '', '---', ''];
+  var sources = [];
+  debate.transcript.forEach(function (e) {
+    var who = PERSONAS[e.speaker] ? PERSONAS[e.speaker].label : e.speaker;
+    lines.push('## ' + who, '', e.text, '');
+    String(e.text).replace(/\[Source:\s*([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, function (m, t, u) {
+      var line = '- ' + t.trim() + ' — ' + u;
+      if (sources.indexOf(line) === -1) sources.push(line);
+      return m;
+    });
+  });
+  if (sources.length) lines.push('---', '', '## Sources cited', '', sources.join('\n'), '');
   var blob = new Blob([lines.join('\n')], { type: 'text/plain' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1299,7 +1452,7 @@ if (typeof window !== 'undefined') {
     debate: debate, loadModel: loadModel, startDebate: startDebate,
     pauseDebate: pauseDebate, resumeDebate: resumeDebate, stopDebate: stopDebate,
     askQuestion: askQuestion, speakTurn: speakTurn, auditTurn: auditTurn, fetchEvidence: fetchEvidence, evidenceScore: evidenceScore, richText: richText, cleanAudit: cleanAudit, continueDebate: continueDebate, debateLoop: debateLoop, countPoints: countPoints, trimToPoints: trimToPoints, inventedActNames: inventedActNames, unsupportedNumbers: unsupportedNumbers, cleanTurnText: cleanTurnText, stripInventedActs: stripInventedActs, isAgreementOnly: isAgreementOnly, filterAuditClaims: filterAuditClaims, hasTruncatedCitation: hasTruncatedCitation, lastTurnRejected: lastTurnRejected,
-    chatComplete: chatComplete, fetchWithTimeout: fetchWithTimeout, thinkingLabel: thinkingLabel, setBubbleThinking: setBubbleThinking, cloudEngine: cloudEngine, cloudFactCheck: cloudFactCheck,
+    chatComplete: chatComplete, fetchWithTimeout: fetchWithTimeout, argumentsAlreadyMade: argumentsAlreadyMade, turnOverlap: turnOverlap, loadedTerm: loadedTerm, definesTerm: definesTerm, stanceViolations: stanceViolations, quotaEstimate: quotaEstimate, prefetchEvidence: prefetchEvidence, thinkingLabel: thinkingLabel, setBubbleThinking: setBubbleThinking, cloudEngine: cloudEngine, cloudFactCheck: cloudFactCheck,
     setEngine: setEngine, connectOllama: connectOllama, probeOllama: probeOllama, pressNext: pressNext,
     autoDetectOllama: autoDetectOllama, engineReady: engineReady,
     get modelReady() { return modelReady; },

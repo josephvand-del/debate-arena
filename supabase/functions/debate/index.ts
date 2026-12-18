@@ -133,7 +133,7 @@ async function tavilySearch(query: string): Promise<Hit[]> {
   if (!r.ok) return [];
   const j = await r.json();
   return (j.results || []).map((x: { title?: string; url?: string; content?: string }) => ({
-    title: x.title || "", url: x.url || "", snippet: (x.content || "").slice(0, 500),
+    title: x.title || "", url: x.url || "", snippet: (x.content || "").slice(0, 900),
   }));
 }
 async function wikiSearch(query: string): Promise<Hit[]> {
@@ -146,7 +146,7 @@ async function wikiSearch(query: string): Promise<Hit[]> {
   return ((j.query && j.query.search) || []).map((x: { title?: string; snippet?: string }) => ({
     title: `Wikipedia: ${x.title || ""}`,
     url: `https://en.wikipedia.org/wiki/${encodeURIComponent((x.title || "").replace(/ /g, "_"))}`,
-    snippet: (x.snippet || "").replace(/<[^>]+>/g, "").slice(0, 500),
+    snippet: (x.snippet || "").replace(/<[^>]+>/g, "").slice(0, 700),
   }));
 }
 async function crossrefSearch(query: string): Promise<Hit[]> {
@@ -174,7 +174,7 @@ async function exaSearch(query: string): Promise<Hit[]> {
   const j = await r.json();
   return (j.results || []).map((h: { title?: string; url?: string; highlights?: string[]; text?: string }) => ({
     title: h.title || h.url || "", url: h.url || "",
-    snippet: ((h.highlights || []).join(" ") || h.text || "").slice(0, 500),
+    snippet: ((h.highlights || []).join(" ") || h.text || "").slice(0, 900),
   })).filter((h: Hit) => h.url);
 }
 
@@ -206,7 +206,7 @@ async function openAlexSearch(query: string): Promise<Hit[]> {
     return {
       title: `Study: ${w.title || ""}${w.publication_year ? ` (${w.publication_year})` : ""}`,
       url: landing,
-      snippet: abstract.slice(0, 400),
+      snippet: abstract.slice(0, 700),
     };
   }).filter((h: Hit) => h.url && h.snippet);
 }
@@ -218,8 +218,39 @@ async function semanticScholarSearch(query: string): Promise<Hit[]> {
   return j.data.map((w: any) => ({
     title: `Study: ${w.title || ""}${w.year ? ` (${w.year})` : ""}${w.venue ? ` — ${w.venue}` : ""}`,
     url: w.url || "",
-    snippet: (w.abstract || "").slice(0, 400),
+    snippet: (w.abstract || "").slice(0, 700),
   })).filter((h: Hit) => h.url && h.snippet);
+}
+
+// Fetch the ACTUAL cited page via Exa contents, so a real citation never
+// grades Unverified just because search snippets missed the claim text.
+async function exaContents(urls: string[]): Promise<Hit[]> {
+  const key = Deno.env.get("EXA_API_KEY");
+  if (!key || !urls.length) return [];
+  try {
+    const r = await fetchT("https://api.exa.ai/contents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": key },
+      body: JSON.stringify({ ids: urls.slice(0, 3), text: { maxCharacters: 3000 }, highlights: true }),
+    }, 15000);
+    if (!r.ok) return [];
+    const j = await r.json();
+    return (j.results || []).map((h: { title?: string; url?: string; highlights?: string[]; text?: string }) => ({
+      title: h.title || h.url || "", url: h.url || "",
+      snippet: ((h.highlights || []).join(" ") || h.text || "").slice(0, 1500),
+    })).filter((h: Hit) => h.url && h.snippet);
+  } catch { return []; }
+}
+// Primary/official/data sources rank above advocacy/commentary.
+function primaryScore(h: Hit): number {
+  const u = h.url.toLowerCase(), t = h.title.toLowerCase();
+  let score = Math.min(900, h.snippet.length) / 100;
+  if (/sec\.gov|federalreserve\.gov|bls\.gov|cbo\.gov|census\.gov|gao\.gov|supremecourt\.gov|courtlistener|fred\.stlouisfed/.test(u)) score += 10;
+  else if (/\.gov\b/.test(u)) score += 8;
+  if (/doi\.org|pubmed|oecd|nber\.org|\.edu\b/.test(u)) score += 7;
+  if (/oxfam|heritage\.org|aei\.org|cato\.org|thenation|jacobin|commondreams|epi\.org|cbpp|americanprospect|dailywire|thefederalist/.test(u)) score -= 3;
+  if (/opinion|editorial/.test(u + t)) score -= 4;
+  return score;
 }
 async function webSearch(query: string): Promise<Hit[]> {
   // Academic (OpenAlex + Semantic Scholar, real abstracts) ranked first,
@@ -240,6 +271,7 @@ async function webSearch(query: string): Promise<Hit[]> {
   for (const h of [...oa, ...s2]) add(h, academicHits);
   for (const h of [...e, ...t]) add(h, webHits);
   // At least 2-3 academic when available; evidence list stays digestible.
+  webHits.sort((a, b) => primaryScore(b) - primaryScore(a));
   const merged: Hit[] = [...academicHits.slice(0, 3), ...webHits, ...academicHits.slice(3)];
   const clean = merged.filter((h) => !/facebook\.com|instagram\.com|reddit\.com|x\.com\//i.test(h.url));
   if (clean.length) return clean.slice(0, 8);
@@ -250,7 +282,7 @@ async function webSearch(query: string): Promise<Hit[]> {
 
 const AUDITOR =
   "You are the MIDDLE avatar: a neutral fact-checker, not a debater. Never take a side. " +
-  "First check the debater's own cited source in the results — if it is there, judge against it before other results, so the same source gets the same verdict every time. Opinion pieces and editorials are never peer-reviewed; label them opinion. Work claim by claim. For each factual claim: (1) quote it briefly; (2) verdict Supported / Contradicted / Unverified " +
+  "Results may include the debater's cited page itself (fetched in full) — that text is the strongest evidence; judge against it first. First check the debater's own cited source in the results — if it is there, judge against it before other results, so the same source gets the same verdict every time. Opinion pieces and editorials are never peer-reviewed; label them opinion. Work claim by claim. For each factual claim: (1) quote it briefly; (2) verdict Supported / Contradicted / Unverified " +
   "based ONLY on the web search results provided — Supported only if a result actually states the same number or fact, " +
   "Contradicted only if a result states a materially different number, otherwise Unverified; " +
   "(3) cite the result like [1] and quote the exact supporting words from it; " +
@@ -321,8 +353,17 @@ Deno.serve(async (req: Request) => {
     // so a real citation never grades F just because claim searches missed it.
     const citedTitles: string[] = [];
     statement.replace(/\[Source:\s*([^\]]+)\]/g, (_m: string, t: string) => { if (t.trim() && t.trim().toLowerCase() !== "no source") citedTitles.push(t.trim()); return _m; });
+    const citedUrls: string[] = [];
+    statement.replace(/\]\((https?:\/\/[^)\s]+)\)/g, (_m: string, u: string) => { if (!citedUrls.includes(u)) citedUrls.push(u); return _m; });
     const seen = new Set<string>();
     const hitsFound: Hit[] = [];
+    // 1) The cited pages themselves (Exa contents) — strongest retrieval.
+    const contentsHits = await exaContents(citedUrls).catch(() => []);
+    for (const h of contentsHits) {
+      const titleKey = h.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      if (h.url && !seen.has(h.url)) { seen.add(h.url); seen.add(titleKey); hitsFound.push(h); }
+    }
+    // 2) Exact-title searches for cited sources.
     const citedBatches = await Promise.all(citedTitles.slice(0, 3).map((t) => webSearch(`"${t}"`).catch(() => [])));
     for (const batch of citedBatches) {
       for (const h of batch) {

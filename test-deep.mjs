@@ -6,7 +6,7 @@ let failures = [];
 const check = (n, ok, d) => { console.log((ok?'PASS  ':'FAIL  ')+n+(ok?'':' :: '+JSON.stringify(d))); if(!ok) failures.push(n); };
 // static guards
 check('no undefined relay constants', !/RELAY_URL|SB_KEY/.test(src));
-check('evidence fetch + one variant refetch max', (src.match(/await fetchEvidence/g)||[]).length === 2);
+check('evidence fetch + variant refetch + prefetch only', (src.match(/await fetchEvidence/g)||[]).length === 3);
 check('exact points enforced', src.includes('pointCount !== debate.pointsPerTurn') && src.includes('trimToPoints'));
 const relay = readFileSync(new URL('./supabase/functions/debate/index.ts', import.meta.url), 'utf8');
 check('relay token cap >= client ask (2000)', relay.includes('Math.min(2000'));
@@ -196,5 +196,47 @@ check('strip unconditional in speakTurn final', src.includes('Fake-Act strip is 
   const final=await DA.chatComplete('sys',[{role:'user',content:'x'}],{onToken:p=>partials.push(p)});
   check('cumulative stream not duplicated in partials', final==='Hello world again' && partials[2]==='Hello world again', partials);
 }
+
+// ---- round 6: novelty, primary sources, retrieval, definitions, stance ----
+{
+  DA.debate.topic='is elon musk a evil billionaire';
+  DA.debate.transcript=[
+    {speaker:'left',text:'Point 1:\n\nWealth concentration drives inequality and trillionaire fortune accumulation through stock ownership gains.\n\nOxfam reveals net worth nearing nine hundred billion [Source: Oxfam analysis](https://oxfam.org/x).\n\nSo our policy is to enact wealth taxes.\n\nPoint 2:\n\nPolitical meddling undermines democracy through government agency conflicts.\n\nPoll shows distrust [Source: UMass poll](https://umass.edu/x).\n\nSo our policy is to ban unelected roles.'},
+    {speaker:'right',text:'Point 1:\n\nThey said wealth drives inequality. But ownership is productive assets innovation stock not cash.\n\nEvidence [Source: Benzinga](https://benzinga.com/x).\n\nSo our policy is to protect enterprise.'}
+  ];
+  const args = DA.argumentsAlreadyMade();
+  check('arguments already made listed both sides', args.length>=3 && args.some(a=>a.startsWith('Left:')) && args.some(a=>a.startsWith('Right:')), args);
+  const repeat = 'Point 1:\n\nWealth concentration drives inequality and trillionaire fortune accumulation through stock ownership gains again.\n\nMore evidence about net worth billion fortune.\n\nSo our policy is to enact wealth taxes on concentration.';
+  const fresh = 'Point 1:\n\nSpaceX launch contracts create military dependence on private rocket infrastructure and satellite networks.\n\nPentagon reliance data shows single vendor risk for orbital payloads.\n\nSo our policy is to require redundant public launch capacity.';
+  check('repeat turn overlap high, fresh angle low', DA.turnOverlap(repeat,'left') > 0.5 && DA.turnOverlap(fresh,'left') < 0.35,
+    [DA.turnOverlap(repeat,'left'), DA.turnOverlap(fresh,'left')]);
+  check('novelty instruction + angle rotation present', src.includes('ARGUMENTS ALREADY MADE') && src.includes('NOVELTY RULE') && src.includes('EVIDENCE_ANGLES'));
+}
+check('primary source outranks advocacy', DA.evidenceScore({url:'https://www.sec.gov/filing',title:'10-K filing',snippet:'data '.repeat(60)}) >
+  DA.evidenceScore({url:'https://oxfam.org/report',title:'Inequality report',snippet:'data '.repeat(60)}) &&
+  DA.evidenceScore({url:'https://www.bls.gov/news',title:'Employment data',snippet:'x'.repeat(200)}) >
+  DA.evidenceScore({url:'https://heritage.org/report',title:'Wealth report',snippet:'x'.repeat(200)}));
+check('evidence query asks primary terms', src.includes('official data statistics filing report'));
+check('relay exa contents retrieval for cited urls', relay.includes('api.exa.ai/contents') && relay.includes('exaContents(citedUrls)'));
+check('relay primary ranking', relay.includes('primaryScore') && relay.includes('webHits.sort'));
+check('longer snippets relay+client', relay.includes('slice(0, 900)') && src.includes('i < 3 ? 900 : 450'));
+check('loaded term detected + definition check', DA.loadedTerm('is elon musk a evil billionaire')==='evil' &&
+  DA.loadedTerm('is trump corrupt?')==='corrupt' && DA.loadedTerm('minimum wage effects')===null &&
+  DA.definesTerm('By "evil" I mean using power to harm others for gain. Point 1: x','evil') &&
+  !DA.definesTerm('Point 1: Musk is bad because wealth.','evil'));
+check('define-term instruction in opening', src.includes('DEFINE THE TERM'));
+check('stance violation: right citing Oxfam unframed', DA.stanceViolations('Point 1: growth [Source: Oxfam trillionaire](https://oxfam.org/x)','right').length===1);
+check('stance ok framed even-their-source', DA.stanceViolations('Even their own source admits growth [Source: Oxfam trillionaire](https://oxfam.org/x)','right').length===0);
+check('stance ok own-side advocacy', DA.stanceViolations('Point 1: x [Source: Oxfam trillionaire](https://oxfam.org/x)','left').length===0 &&
+  DA.stanceViolations('Point 1: x [Source: Heritage wealth](https://heritage.org/x)','left').length===1);
+{
+  const dup = DA.cleanAudit('Claim: "x is y"\nVerdict: Verdict: Supported — z [1].\nSource grade: Source grade: C — advocacy\n\nVerdict: Verdict: strongest x.', 'x is y and more');
+  check('double Verdict prefix normalized', !dup.includes('Verdict: Verdict') && !dup.includes('Source grade: Source grade') && dup.includes('Verdict: Supported'), dup);
+}
+check('prefetch no self-await deadlock', src.includes('internalPrefetch') && src.includes('fetchEvidence(speaker, false, true)'));
+check('prefetch during audit + quota logged', src.includes("prefetchEvidence('right')") && src.includes('quotaEstimate()') && DA.quotaEstimate().includes('estimate'));
+check('export has header+sources section', src.includes('## Sources cited') && src.includes('# Debate Arena transcript'));
+check('mobile readability css', readFileSync(new URL('./styles.css', import.meta.url),'utf8').includes('overflow-wrap: anywhere'));
+
 console.log(failures.length?'\nFAILURES: '+failures.join(', '):'\nALL PASS');
 process.exit(failures.length?1:0);

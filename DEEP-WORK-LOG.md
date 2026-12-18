@@ -134,3 +134,25 @@ No timeouts anywhere: client cloud chat/fact-check/evidence fetches and relay up
 ## Remaining weaknesses
 - Pause during a hung turn: interrupt aborts fetch, error bubble posts, loop continues to next speaker (pause takes effect at next waitWhilePaused).
 - Live disconnect reproduction unverified until redeploy + ?v=25 refresh + 5-round run.
+
+# Round 6 (Dec 17, 2026) — Musk debate 7.5/10, 5 auto rounds fast
+## Fixes
+1. LATE-ROUND REPETITION: argumentsAlreadyMade() lists each point's opening line (both sides, last 16) fed to debater + NOVELTY RULE (new angle/evidence domain); turnOverlap() containment vs own prior turns, >50% retries with reason. Evidence query angle rotates by round (labor/environment/tax/markets/speech/oversight).
+2. PRIMARY SOURCES: evidenceScore + relay primaryScore boost SEC/Fed/BLS/CBO/Census/GAO/court/FRED (+10), .gov (+8), DOI/PubMed/OECD/.edu (+7); advocacy domains -3, opinion -4/-5. Evidence query adds "official data statistics filing report".
+3. RETRIEVAL UNVERIFIED: relay exaContents() fetches cited URLs' actual page text (Exa /contents, 15s timeout, top 3) ahead of exact-title + claim searches; auditor prompt treats fetched cited page as strongest evidence. Snippets longer: relay Tavily/Exa 900, academic 700; client top-3 hits 900 chars.
+4. DEFINE TERMS: loadedTerm() (evil/corrupt/deserved/...) — opening turns must define it ("By "evil" I mean..."), validation retries if missing in first 700 chars.
+5. STANCE: stanceViolations() — citing other side's known advocacy source (Oxfam/Nation/IPS vs Heritage/AEI/Cato...) retries unless framed "even their own source admits".
+6. cleanAudit: "Verdict: Verdict:" / "Source grade: Source grade:" / "Claim: Claim:" double prefixes normalized.
+## Exhaust extras
+- Speed: prefetchEvidence(next speaker) runs during fact-check; cache keyed speaker+transcript length; internalPrefetch flag prevents self-await deadlock (caught in self-review).
+- Quota: debate.stats counts turns/audits/evidence searches; quotaEstimate() (labelled estimate) in finished message + export header. Per 5-round/2-point debate ≈ 10 turns (Groq draft+Gemini each), 10 audits (Gemini+Groq extract), ~10-20 evidence searches (Exa+Tavily+OA+S2 each) + up to 30 Exa contents fetches.
+- Export: markdown-structured .txt (topic/rounds/date/usage, ## speaker headings, deduped Sources cited list).
+- Mobile: bubble line-height/overflow-wrap, small-screen padding/font. Cache-bust ?v=26.
+## Tests
+- node --check OK; test-v5 ALL PASS; test-deep ALL PASS (92 PASS lines, +18 round-6 checks: novelty overlap repeat-vs-fresh, primary>advocacy ranking, exa contents wiring, loaded-term definition, stance framed/unframed, double-prefix, prefetch deadlock guard, quota/export/mobile).
+## Relay
+- YES one redeploy (exaContents retrieval + primary ranking + longer snippets), batched with any undeployed earlier relay.
+## Remaining weaknesses
+- Overlap/stance/definition checks heuristic; advocacy stance list finite (unknown outlets pass).
+- Exa contents needs EXA_API_KEY (already set) and counts against Exa quota; paywalled pages (Reuters/Guardian) may return partial text — retrieval improves, not guaranteed.
+- Prefetch wastes one evidence search if debate stopped/paused mid-audit; novelty live behavior unverified until redeploy + ?v=26 run.
